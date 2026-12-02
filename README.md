@@ -20,4 +20,4 @@ JOPS_BOOTSTRAP_KEY=... python main.py
 
 The console reads registered products, agents, skills, issues, sessions, and webhooks. Token cost, schedules, and live runtime are labeled as not measured. Secret values are not shown.
 
-The architecture, the data model, and the Rivet step list are in [ARCHITECTURE.md](ARCHITECTURE.md).
+How the autonomous system fits together — agents, skills, tools, tasks, and webhooks — is in [ARCHITECTURE.md](ARCHITECTURE.md).

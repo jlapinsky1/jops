@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import json
-import os
+import re
 import secrets
+import urllib.parse
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -19,9 +20,9 @@ from fleet.vault import delete_variable, upsert_variable
 from fleet.webhooks import body_limit, create_webhook, delete_webhook, receive, rotate_token, update_webhook
 from fleet.core import Fleet
 from fleet.google_auth import (
-    SESSION_COOKIE, STATE_COOKIE, authorization_url, exchange_code, google_certs,
+    SESSION_COOKIE, STATE_COOKIE, SignInFailed, authorization_url, exchange_code, google_certs,
     google_configured, issue_session, login_page, read_session, redirect_uri,
-    safe_next, verify_id_token, allowed_emails,
+    safe_next, verify_id_token, allowed_emails, _env,
 )
 
 INTAKE_HEADER = "authorization"
@@ -110,7 +111,7 @@ def create_app(fleet: Fleet) -> FastAPI:
         return read_session(fleet, request.cookies.get(SESSION_COOKIE)) is not None
 
     def cookie_flags(request: Request) -> dict:
-        public = os.environ.get("JOPS_PUBLIC_URL", "")
+        public = _env("JOPS_PUBLIC_URL")
         return {
             "httponly": True,
             "samesite": "lax",
@@ -119,9 +120,15 @@ def create_app(fleet: Fleet) -> FastAPI:
         }
 
     @app.get("/login")
-    def login(error: str = ""):
-        code = error if error in {"config", "denied", "expired", "state"} else ""
-        return HTMLResponse(login_page(code))
+    def login(error: str = "", account: str = ""):
+        allowed_errors = {
+            "config", "denied", "account", "expired", "state", "invalid_client", "invalid_grant",
+            "redirect_uri_mismatch", "unauthorized_client", "audience", "verify", "unverified",
+        }
+        code = error if error in allowed_errors else ""
+        if not re.fullmatch(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}", account or ""):
+            account = ""
+        return HTMLResponse(login_page(code, account))
 
     @app.get("/auth/google")
     def google_start(request: Request):
@@ -143,10 +150,17 @@ def create_app(fleet: Fleet) -> FastAPI:
         try:
             identity = exchange_code(code, redirect_uri(str(request.base_url)))
             email = verify_id_token(
-                identity, google_certs(), os.environ["JOPS_GOOGLE_CLIENT_ID"], allowed_emails(),
+                identity, google_certs(), _env("JOPS_GOOGLE_CLIENT_ID"), allowed_emails(),
             )
-        except Exception:
-            response = RedirectResponse("/login?error=denied", status_code=302)
+        except SignInFailed as exc:
+            print(f"jops sign-in failed: {exc.code} {exc.email}", flush=True)
+            query = urllib.parse.urlencode({"error": exc.code, "account": exc.email})
+            response = RedirectResponse(f"/login?{query}", status_code=302)
+            response.delete_cookie(STATE_COOKIE, path="/")
+            return response
+        except Exception as exc:
+            print(f"jops sign-in failed: {type(exc).__name__}", flush=True)
+            response = RedirectResponse("/login?error=verify", status_code=302)
             response.delete_cookie(STATE_COOKIE, path="/")
             return response
         response = RedirectResponse(safe_next("/"), status_code=302)

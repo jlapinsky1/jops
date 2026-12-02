@@ -7,9 +7,11 @@ verified email. Webhooks and the intake API do not use this cookie.
 from __future__ import annotations
 
 import base64
+import html
 import json
 import os
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any
@@ -32,15 +34,26 @@ GOOGLE_CERTS = "https://www.googleapis.com/oauth2/v3/certs"
 _certs: dict[str, Any] = {"fetched": 0.0, "keys": {}}
 
 
+class SignInFailed(ValueError):
+    def __init__(self, code: str, email: str = ""):
+        super().__init__(code)
+        self.code = code
+        self.email = email
+
+
+def _env(name: str) -> str:
+    return os.environ.get(name, "").strip().strip('"').strip("'")
+
+
 def allowed_emails() -> set[str]:
-    raw = os.environ.get("JOPS_GOOGLE_ALLOWED_EMAILS", "")
-    if raw.strip():
+    raw = _env("JOPS_GOOGLE_ALLOWED_EMAILS")
+    if raw:
         return {part.strip().lower() for part in raw.split(",") if part.strip()}
     return {email.lower() for email in DEFAULT_ALLOWED}
 
 
 def google_configured() -> bool:
-    return bool(os.environ.get("JOPS_GOOGLE_CLIENT_ID") and os.environ.get("JOPS_GOOGLE_CLIENT_SECRET"))
+    return bool(_env("JOPS_GOOGLE_CLIENT_ID") and _env("JOPS_GOOGLE_CLIENT_SECRET"))
 
 
 def issue_session(fleet: Fleet, email: str) -> str:
@@ -70,14 +83,14 @@ def safe_next(value: str | None) -> str:
 
 
 def redirect_uri(base_url: str) -> str:
-    configured = os.environ.get("JOPS_PUBLIC_URL", "").rstrip("/")
+    configured = _env("JOPS_PUBLIC_URL").rstrip("/")
     base = configured or base_url.rstrip("/")
     return base + "/auth/google/callback"
 
 
 def authorization_url(redirect: str, state: str) -> str:
     query = urllib.parse.urlencode({
-        "client_id": os.environ["JOPS_GOOGLE_CLIENT_ID"],
+        "client_id": _env("JOPS_GOOGLE_CLIENT_ID"),
         "redirect_uri": redirect,
         "response_type": "code",
         "scope": "openid email",
@@ -91,17 +104,30 @@ def authorization_url(redirect: str, state: str) -> str:
 def exchange_code(code: str, redirect: str) -> str:
     body = urllib.parse.urlencode({
         "code": code,
-        "client_id": os.environ["JOPS_GOOGLE_CLIENT_ID"],
-        "client_secret": os.environ["JOPS_GOOGLE_CLIENT_SECRET"],
+        "client_id": _env("JOPS_GOOGLE_CLIENT_ID"),
+        "client_secret": _env("JOPS_GOOGLE_CLIENT_SECRET"),
         "redirect_uri": redirect,
         "grant_type": "authorization_code",
     }).encode()
-    request = urllib.request.Request(GOOGLE_TOKEN, data=body, method="POST")
-    with urllib.request.urlopen(request, timeout=15) as response:
-        payload = json.loads(response.read().decode())
+    request = urllib.request.Request(
+        GOOGLE_TOKEN, data=body, method="POST",
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=15) as response:
+            payload = json.loads(response.read().decode())
+    except urllib.error.HTTPError as exc:
+        raw = exc.read().decode(errors="replace")
+        try:
+            code_name = json.loads(raw).get("error") or "invalid_grant"
+        except json.JSONDecodeError:
+            code_name = "invalid_grant"
+        if code_name not in {"invalid_client", "invalid_grant", "redirect_uri_mismatch", "unauthorized_client"}:
+            code_name = "invalid_grant"
+        raise SignInFailed(code_name) from None
     token = payload.get("id_token")
     if not token:
-        raise ValueError("That Google sign-in did not complete. Try again.")
+        raise SignInFailed("invalid_grant")
     return token
 
 
@@ -110,36 +136,36 @@ def verify_id_token(token: str, jwks: dict, client_id: str, allowed: set[str], n
         header_b, payload_b, sig_b = token.split(".")
         header = json.loads(_b64decode(header_b))
     except (ValueError, json.JSONDecodeError):
-        raise ValueError("That Google sign-in did not complete. Try again.")
+        raise SignInFailed("verify")
     if header.get("alg") != "RS256":
-        raise ValueError("That Google sign-in did not complete. Try again.")
+        raise SignInFailed("verify")
     key = next((item for item in jwks.get("keys") or [] if item.get("kid") == header.get("kid")), None)
     if not key:
-        raise ValueError("That Google sign-in did not complete. Try again.")
+        raise SignInFailed("verify")
     try:
         public = RSAPublicNumbers(_b64_int(key["e"]), _b64_int(key["n"])).public_key()
         public.verify(_b64decode(sig_b), f"{header_b}.{payload_b}".encode(), PKCS1v15(), hashes.SHA256())
         claims = json.loads(_b64decode(payload_b))
     except (InvalidSignature, KeyError, ValueError, json.JSONDecodeError):
-        raise ValueError("That Google sign-in did not complete. Try again.")
-    return accept_claims(claims, client_id, allowed, now)
+        raise SignInFailed("verify")
+    return accept_claims(claims, client_id.strip(), allowed, now)
 
 
 def accept_claims(claims: dict, client_id: str, allowed: set[str], now: int | None = None) -> str:
     moment = int(time.time()) if now is None else now
     if claims.get("iss") not in {"accounts.google.com", "https://accounts.google.com"}:
-        raise ValueError("That Google account cannot open JOPS.")
+        raise SignInFailed("verify")
     audience = claims.get("aud")
     audiences = audience if isinstance(audience, list) else [audience]
     if client_id not in audiences:
-        raise ValueError("That Google account cannot open JOPS.")
+        raise SignInFailed("audience")
     if int(claims.get("exp") or 0) <= moment:
-        raise ValueError("That Google sign-in expired. Try again.")
-    if claims.get("email_verified") not in (True, "true"):
-        raise ValueError("That Google account cannot open JOPS.")
+        raise SignInFailed("expired")
+    if claims.get("email_verified") not in (True, "true", "True"):
+        raise SignInFailed("unverified", str(claims.get("email") or "").strip().lower())
     email = str(claims.get("email") or "").strip().lower()
     if email not in allowed:
-        raise ValueError("That Google account cannot open JOPS.")
+        raise SignInFailed("account", email)
     return email
 
 
@@ -153,12 +179,21 @@ def google_certs() -> dict:
     return keys
 
 
-def login_page(error: str) -> str:
+def login_page(error: str, account: str = "") -> str:
+    shown = html.escape(account)
     notice = {
         "config": "Google sign-in is not configured on this server yet.",
         "denied": "That Google account cannot open JOPS.",
+        "account": f"Google signed in as {shown}. Only jlapinsky1@gmail.com can open JOPS.",
         "expired": "That Google sign-in expired. Try again.",
         "state": "Sign-in did not complete. Try again.",
+        "invalid_client": "Google rejected the client secret.",
+        "invalid_grant": "Google rejected the sign-in code. Use the button to start again.",
+        "redirect_uri_mismatch": "The redirect URI did not match the Google client.",
+        "unauthorized_client": "Google rejected this client.",
+        "audience": "The client ID on the server does not match this sign-in.",
+        "verify": "Google's identity token could not be checked.",
+        "unverified": f"Google did not mark {shown or 'that account'} as a verified email.",
     }.get(error, "")
     button = ""
     if google_configured():

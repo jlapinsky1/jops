@@ -10,3 +10,14 @@ JOPS_BOOTSTRAP_KEY=... JOPS_INTAKE_TOKEN=... python main.py
 ```
 
 `POST /alerts/log` opens a GitHub Issue when a catalog step logs `outcome=failed`. `POST /issues/report` does the same for an in-app chat report. Stage changes are emailed to the address on the issue. `GET /issues` returns only the issues for that business and user.
+
+Mission Control is the UI. Build it once, then start the service and open the site.
+
+```bash
+cd web && npm install && npm run build && cd ..
+JOPS_BOOTSTRAP_KEY=... python main.py
+```
+
+The console reads registered products, agents, skills, issues, sessions, and webhooks. Token cost, schedules, and live runtime are labeled as not measured. Secret values are not shown.
+
+The architecture, the data model, and the Rivet step list are in [ARCHITECTURE.md](ARCHITECTURE.md).

@@ -1,0 +1,21 @@
+{
+  "app_id": "rivet",
+  "name": "Rivet",
+  "git_remote": "https://github.com/jlapinsky1/rivet",
+  "default_branch": "master",
+  "deploy_target": "netlify",
+  "deploy_site": "myrivet",
+  "log_sources": ["netlify", "render"],
+  "suite_command": "npx playwright test e2e/workflows.spec.js",
+  "suite_cwd": ".",
+  "steps": [
+    {"workflow": "intake", "step": "work_item_created", "owner": "process-handyman-booking", "failure": "The form errors or the job never shows up."},
+    {"workflow": "estimate", "step": "price_produced", "owner": "re-estimate-job", "failure": "The estimate errors and no price is produced."},
+    {"workflow": "quote_email", "step": "email_accepted", "owner": "send-work-item-quote", "failure": "The estimate email never arrives."},
+    {"workflow": "quote_page", "step": "page_rendered", "owner": "get-work-item-quote", "failure": "The quote link spins or is blank."},
+    {"workflow": "deposit", "step": "job_approved", "owner": "accept-work-item-quote", "failure": "The card succeeds and the job stays Quoted."},
+    {"workflow": "remaining_invoice", "step": "balance_emailed", "owner": "request-work-item-payment", "failure": "The invoice email does not send, or the amount is the full quote after a deposit."},
+    {"workflow": "final_payment", "step": "billing_paid", "owner": "stripe-connect-webhook", "failure": "The customer paid and the job stays unpaid."},
+    {"workflow": "monthly_reconcile", "step": "run_finished", "owner": "stripe-monthly-reconcile", "failure": "The monthly run throws, or a shortfall month sends nothing."}
+  ]
+}

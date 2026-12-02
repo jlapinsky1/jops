@@ -650,6 +650,29 @@ class FleetTest(unittest.TestCase):
         self.assertFalse(refused["ok"])
         self.assertIn("skill-creator", refused["output"])
 
+    def test_forced_credential_refresh_runs_again(self):
+        from fleet import credentials
+        calls = {"n": 0}
+
+        def fake(job):
+            calls["n"] += 1
+            return {"name": job["name"], "title": job["title"], "status": "ok", "detail": "ok"}
+
+        original = credentials._run
+        credentials._run = fake
+        try:
+            credentials.refresh(self.fleet, force=True)
+            first = calls["n"]
+            credentials.refresh(self.fleet)
+            cached = calls["n"]
+            credentials.refresh(self.fleet, force=True)
+            forced = calls["n"]
+        finally:
+            credentials._run = original
+        self.assertGreater(first, 0)
+        self.assertEqual(cached, first)
+        self.assertGreater(forced, cached)
+
     def test_netlify_project_name_is_looked_up_as_a_domain(self):
         from fleet import credentials
         self.fleet.put_secret("NETLIFY_TOKEN", "nfp_test")

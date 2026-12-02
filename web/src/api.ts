@@ -222,6 +222,12 @@ export async function rotateWebhook(id: string): Promise<{ token: string; path: 
   return response.json()
 }
 
+export async function recheckCredentials(): Promise<Snapshot> {
+  const response = await fetch('/api/console/credentials/refresh', { method: 'POST' })
+  if (!response.ok) throw new Error(await errorText(response, 'Credential check did not run.'))
+  return response.json()
+}
+
 export async function saveVariable(key: string, value: string): Promise<void> {
   const response = await fetch('/api/console/variables', {
     method: 'POST',

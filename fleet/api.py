@@ -181,6 +181,14 @@ def create_app(fleet: Fleet) -> FastAPI:
         refresh(fleet)
         return snapshot(fleet)
 
+    @app.post("/api/console/credentials/refresh")
+    def console_credentials_refresh(request: Request):
+        if not console_allowed(request):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        from fleet.credentials import refresh
+        refresh(fleet, force=True)
+        return snapshot(fleet)
+
     @app.post("/api/console/skills")
     async def console_skill(request: Request):
         if not console_allowed(request):

@@ -1,8 +1,23 @@
+import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import type { Snapshot } from '../api'
+import { recheckCredentials, type Snapshot } from '../api'
 import { activity, stageLabel, unavailable } from '../model'
 
-export function Home({ snap }: { snap: Snapshot }) {
+export function Home({ snap, reload }: { snap: Snapshot; reload: () => void }) {
+  const [checking, setChecking] = useState(false)
+  const [checkError, setCheckError] = useState('')
+  async function recheck() {
+    setChecking(true)
+    setCheckError('')
+    try {
+      await recheckCredentials()
+      reload()
+    } catch (err) {
+      setCheckError(err instanceof Error ? err.message : 'Credential check did not run.')
+    } finally {
+      setChecking(false)
+    }
+  }
   const working = snap.agents.filter(agent => agent.status === 'working').length
   const idle = snap.agents.length - working
   const tokens = unavailable(snap, 'tokens')
@@ -24,8 +39,12 @@ export function Home({ snap }: { snap: Snapshot }) {
       <div className={`alarm-bar ${faults.length ? '' : 'ok'}`}>
         <div className="alarm-bar-head">
           <b>{faults.length ? 'Monitoring is not armed' : 'Monitoring credentials accepted'}</b>
-          <span>{credentials.length ? `${credentials.length - faults.length} of ${credentials.length} accepted` : 'Not checked yet'}</span>
+          <span className="alarm-actions">
+            <span>{credentials.length ? `${credentials.length - faults.length} of ${credentials.length} accepted` : 'Not checked yet'}</span>
+            <button className="ghost" type="button" disabled={checking} onClick={recheck}>{checking ? 'Checking…' : 'Check again'}</button>
+          </span>
         </div>
+        {checkError && <span className="detail">{checkError}</span>}
         {faults.map(item => (
           <div key={item.name} className="alarm-row">
             <b>{item.title}</b>

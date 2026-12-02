@@ -4,7 +4,7 @@
   "git_remote": "https://github.com/jlapinsky1/rivet",
   "default_branch": "master",
   "deploy_target": "netlify",
-  "deploy_site": "myrivet",
+  "deploy_site": "2386acfd-9a2a-49c8-90b2-1d75c4c4615c",
   "log_sources": ["netlify", "render"],
   "suite_command": "npx playwright test e2e/workflows.spec.js",
   "suite_cwd": ".",

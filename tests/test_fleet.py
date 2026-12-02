@@ -144,7 +144,7 @@ class FleetTest(unittest.TestCase):
     def test_console_snapshot_uses_records_and_hides_secrets(self):
         data = snapshot(self.fleet)
         self.assertEqual(data["counts"]["products"], 1)
-        self.assertEqual(data["counts"]["agents"], 2)
+        self.assertEqual(data["counts"]["agents"], 3)
         self.assertEqual(data["products"][0]["name"], "Rivet")
         self.assertEqual(data["products"][0]["health"], "healthy")
         blob = json.dumps(data)
@@ -163,17 +163,20 @@ class FleetTest(unittest.TestCase):
         created = create_agent(self.fleet, {
             "id": "rivet-watch",
             "app_id": "rivet",
+            "display_name": "Rivet Watch",
+            "description": "Watch Rivet logs.",
             "instructions": "Watch Rivet.",
             "skills": ["watch-logs", "alert"],
             "tools": ["bash"],
         })
         self.assertEqual(created["skills"], ["watch-logs", "alert"])
+        self.assertEqual(created["model"], "claude-sonnet-4-5")
         with self.assertRaises(ValueError):
-            create_agent(self.fleet, {"id": "rivet-watch", "app_id": "rivet", "skills": [], "tools": []})
+            create_agent(self.fleet, {"id": "rivet-watch", "app_id": "rivet", "display_name": "Rivet Watch", "description": "Again.", "instructions": "Watch Rivet.", "skills": [], "tools": []})
         with self.assertRaises(ValueError):
-            create_agent(self.fleet, {"id": "rivet-other", "app_id": "rivet", "skills": ["missing"], "tools": []})
+            create_agent(self.fleet, {"id": "rivet-other", "app_id": "rivet", "display_name": "Other", "description": "Other.", "instructions": "Watch.", "skills": ["missing"], "tools": []})
         with self.assertRaises(ValueError):
-            create_agent(self.fleet, {"id": "rivet-other", "app_id": "missing", "skills": [], "tools": []})
+            create_agent(self.fleet, {"id": "rivet-other", "app_id": "missing", "display_name": "Other", "description": "Other.", "instructions": "Watch.", "skills": [], "tools": []})
         names = [agent["id"] for agent in snapshot(self.fleet)["agents"]]
         self.assertIn("rivet-watch", names)
 
@@ -545,38 +548,58 @@ class FleetTest(unittest.TestCase):
         self.assertEqual(safe_next("https://evil.example"), "/")
         self.assertEqual(safe_next("/sessions"), "/sessions")
 
-    def test_agent_creator_updates_the_prompt_and_keeps_other_grants(self):
+    def test_general_chat_creates_an_agent_and_the_product_agents_cannot(self):
         from fleet.loop import build_turn
-        agent = self.fleet.get_agent("rivet-coder")
+        general = self.fleet.get_agent("general")
+        coder = self.fleet.get_agent("rivet-coder")
+        qa = self.fleet.get_agent("rivet-qa")
+        self.assertEqual(general["skills"], ["agent-creator"])
+        self.assertEqual(general["tools"], ["agent_manager"])
+        self.assertNotIn("agent_manager", coder["tools"])
+        self.assertNotIn("agent-creator", coder["skills"])
+        self.assertNotIn("agent_manager", qa["tools"])
+        missing = self.fleet.execute_tool("agent_manager", {
+            "action": "create",
+            "name": "rivet-research",
+            "instructions": "Research a failed Rivet step.",
+        }, general)
+        self.assertFalse(missing["ok"])
+        self.assertIn("display_name", missing["output"])
+        self.assertIn("description", missing["output"])
         created = self.fleet.execute_tool("agent_manager", {
             "action": "create",
-            "agent_id": "rivet-research",
+            "name": "rivet-research",
+            "display_name": "Rivet Research",
+            "description": "Read logs and the database for a failed Rivet step.",
             "instructions": "Research a failed Rivet step. Read logs, then the database.",
             "skills": '["database-read"]',
             "tools": '["logs", "execute_sql"]',
-        }, agent)
+        }, general)
         self.assertTrue(created["ok"], created["output"])
         self.assertEqual(created["output"]["skills"], ["database-read"])
+        self.assertEqual(created["output"]["temperature"], 0.7)
+        self.assertEqual(created["output"]["department"], "General")
         updated = self.fleet.execute_tool("agent_manager", {
             "action": "update",
             "agent_id": "rivet-research",
             "instructions": "Research a failed Rivet step. Open the database-read skill before writing SQL.",
-        }, agent)
+        }, general)
         self.assertTrue(updated["ok"], updated["output"])
         self.assertEqual(updated["output"]["tools"], ["logs", "execute_sql"])
+        self.assertEqual(updated["output"]["display_name"], "Rivet Research")
         self.assertIn("database-read skill", updated["output"]["instructions"])
-        refused = self.fleet.execute_tool("agent_manager", {
-            "action": "create",
-            "agent_id": "rivet-research",
-            "instructions": "again",
-        }, agent)
-        self.assertFalse(refused["ok"])
-        system, tools = build_turn(self.fleet, agent)
+        system, tools = build_turn(self.fleet, general)
+        coder_system, coder_tools = build_turn(self.fleet, coder)
         self.assertIn("skill_agent_creator", [item["name"] for item in tools])
         self.assertIn("agent_manager", [item["name"] for item in tools])
-        self.assertNotIn("Research a failed Rivet step", system)
-        loaded = self.fleet.execute_tool("skill_agent_creator", {}, agent)
+        self.assertNotIn("agent_manager", [item["name"] for item in coder_tools])
+        self.assertNotIn("skill_agent_creator", [item["name"] for item in coder_tools])
+        self.assertNotIn("Grant the smallest set of tools", system)
+        self.assertNotIn("Grant the smallest set of tools", coder_system)
+        loaded = self.fleet.execute_tool("skill_agent_creator", {}, general)
         self.assertIn("references/prompt.md", loaded["output"])
+        guide = self.fleet.execute_tool("skill_resource", {"skill_name": "agent-creator", "action": "resource", "path": "references/prompt.md"}, general)
+        self.assertIn("Grant the smallest set of tools", guide["output"])
 
     def test_direct_deploy_is_refused_without_a_passing_qa_run(self):
         issue = self.fleet.report_issue("rivet", "x", "y", business_id="b", user_id="u")

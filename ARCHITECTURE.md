@@ -22,18 +22,19 @@ One turn:
 4. `dispatch` runs the call. A `skill_{name}` call returns that `SKILL.md` and the file list. `skill_resource` lists a file, reads one path, or executes a script. Any other name is an engine tool.
 5. Store the reply. Vault values are replaced with `[redacted]` before they are saved.
 
-The model is `claude-sonnet-4-5`, at most eight tool rounds. The key is the Settings variable `ANTHROPIC_API_KEY` (the older name `anthropic_api_key` still works). With no key, the session stays open and the reply tells the operator to store one. Tests skip the model and pass scripted tool calls instead.
+Each agent stores its model, temperature, and max tokens. The seeded agents use `claude-sonnet-4-5`. A new agent defaults to that model, temperature `0.7`, and `42000` max tokens. The call sends the stored values. A turn stops after eight tool rounds. The key is the Settings variable `ANTHROPIC_API_KEY` (the older name `anthropic_api_key` still works). With no key, the session stays open and the reply tells the operator to store one. Tests skip the model and pass scripted tool calls instead.
 
 ## Agents
 
-An agent belongs to one app. The record is `id`, `app_id`, `instructions`, `skills`, and `tools`.
+An agent belongs to one app. The record is `id`, `app_id`, `display_name`, `description`, `department`, `model`, `temperature`, `max_tokens`, `instructions`, `skills`, and `tools`. Create requires the id, display name, description, and instructions. An update changes only the fields that were sent.
 
-Creating an agent in Mission Control picks the app, writes the instructions, and checks skills and engine tools. The model receives an engine tool when it is checked on that agent. `skill_{name}` tools and `skill_resource` are added from the skills list. An agent with no skills and no tools gets no `tools` field, so it can only answer in text.
+Creating an agent in Mission Control picks the app, writes the display name, description, and instructions, and checks skills and engine tools. The model receives an engine tool when it is checked on that agent. `skill_{name}` tools and `skill_resource` are added from the skills list. An agent with no skills and no tools gets no `tools` field, so it can only answer in text.
 
-Two agents are seeded for the first app:
+Three agents are seeded for the first app:
 
-- A QA agent, skills `qa`, `database-read`, and `agent-creator`, tools `qa`, `bash`, `logs`, `execute_sql`, and `agent_manager`. It runs the suite, reads logs and the database, and does not deploy.
-- A coder agent, skills `code`, `deploy`, `database-read`, and `agent-creator`, tools `bash`, `file_editor`, `qa`, `deploy`, `github_issue`, `logs`, `execute_sql`, and `agent_manager`.
+- A general chat, skill `agent-creator`, tool `agent_manager`. A session on this agent creates an agent or rewrites a prompt. It does not run the suite or deploy.
+- A QA agent, skills `qa` and `database-read`, tools `qa`, `bash`, `logs`, and `execute_sql`. It runs the suite, reads logs and the database, and does not deploy.
+- A coder agent, skills `code`, `deploy`, and `database-read`, tools `bash`, `file_editor`, `qa`, `deploy`, `github_issue`, `logs`, and `execute_sql`.
 
 Code lives in `fleet/console.py` (`create_agent`), `fleet/loop.py` (`build_turn`, `dispatch`), and `fleet/core.py` (`run_agent`, `continue_transcript`). The Agents page is `web/src/pages/work.tsx`.
 
@@ -64,7 +65,7 @@ The model receives an engine tool when it is checked on that agent. `skill_resou
 | `github_issue` | List, create, comment, close, or code an issue, or open a pull request. `work` checks out `jops/issue-{number}` and runs the coder. | The GitHub token stays inside this function. A stored `github_token` is the client. Tests pass an in-memory client. |
 | `logs` | Netlify and Render log lines counted per catalog step: ok, failed, and the last error. | `netlify_token`, `render_token`, and `render_service` stay inside this function. A missing token or service id is reported on that source. |
 | `execute_sql` | One read-only query. PostgreSQL is opened read-only. Writes and a second statement are refused. | `SUPABASE_DB_URL` stays in Settings. The model passes the SQL only. |
-| `agent_manager` | List, get, create, update, clone, or delete an agent. The instructions field is that agent's system prompt. | A skill or tool name that is not already registered. |
+| `agent_manager` | List, get, create, update, clone, or delete an agent. Create requires name, display name, description, and instructions. The instructions field is that agent's system prompt. Granted on the general chat only. | A skill or tool name that is not already registered. |
 
 `Fleet.execute_tool` calls `dispatch`. A skill tool or `skill_resource` is handled there. Every other name is this registry.
 

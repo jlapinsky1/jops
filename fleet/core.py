@@ -662,7 +662,12 @@ class Fleet:
 
         for _ in range(8):
             try:
-                data = self._anthropic(system, tools, messages_for_model(working), api_key)
+                data = self._anthropic(
+                    system, tools, messages_for_model(working), api_key,
+                    model=agent.get("model") or "claude-sonnet-4-5",
+                    max_tokens=int(agent.get("max_tokens") or 2048),
+                    temperature=float(agent.get("temperature", 0.7)),
+                )
             except Exception as exc:
                 note = f"The model call failed: {exc}"
                 working = close_open_tools(working, note)
@@ -676,10 +681,11 @@ class Fleet:
         working = close_open_tools(working, "Stopped after 8 tool rounds.")
         return {"messages": working, "message": "Stopped after 8 tool rounds.", "error": "Max iterations reached"}
 
-    def _anthropic(self, system: str, tools: list, messages: list, api_key: str) -> dict:
+    def _anthropic(self, system: str, tools: list, messages: list, api_key: str, model: str = "claude-sonnet-4-5", max_tokens: int = 2048, temperature: float = 0.7) -> dict:
         body = {
-            "model": "claude-sonnet-4-5",
-            "max_tokens": 2048,
+            "model": model,
+            "max_tokens": max_tokens,
+            "temperature": temperature,
             "system": system,
             "messages": messages,
         }
@@ -870,18 +876,43 @@ def seed_rivet(fleet: Fleet, catalog_path: Path, skills_dir: Path, checkout: str
         catalog["suite_cwd"] = checkout
     fleet.save_app(catalog)
     fleet.save_agent({
+        "id": "general",
+        "app_id": "rivet",
+        "display_name": "General",
+        "description": "Ask a general question, or create and revise an agent.",
+        "department": "General",
+        "model": "claude-sonnet-4-5",
+        "temperature": 0.7,
+        "max_tokens": 42000,
+        "instructions": "You are a helpful assistant. You are given a task and you need to answer it.",
+        "skills": ["agent-creator"],
+        "tools": ["agent_manager"],
+    })
+    fleet.save_agent({
         "id": "rivet-qa",
         "app_id": "rivet",
+        "display_name": "Rivet QA",
+        "description": "Run the Rivet regression suite and read logs and the database when a step fails.",
+        "department": "General",
+        "model": "claude-sonnet-4-5",
+        "temperature": 0.7,
+        "max_tokens": 2048,
         "instructions": "Run the Rivet regression suite. Read logs and the database when a step fails. Do not deploy.",
-        "skills": ["qa", "database-read", "agent-creator"],
-        "tools": ["qa", "bash", "logs", "execute_sql", "agent_manager"],
+        "skills": ["qa", "database-read"],
+        "tools": ["qa", "bash", "logs", "execute_sql"],
     })
     fleet.save_agent({
         "id": "rivet-coder",
         "app_id": "rivet",
+        "display_name": "Rivet Coder",
+        "description": "Fix a GitHub issue on a branch, run QA, and deploy only after QA passes.",
+        "department": "General",
+        "model": "claude-sonnet-4-5",
+        "temperature": 0.7,
+        "max_tokens": 2048,
         "instructions": "Fix the GitHub issue on a branch. Read the logs and the database before editing. Run QA. Deploy only after QA passes. Never commit on the default branch.",
-        "skills": ["code", "deploy", "database-read", "agent-creator"],
-        "tools": ["bash", "file_editor", "qa", "deploy", "github_issue", "logs", "execute_sql", "agent_manager"],
+        "skills": ["code", "deploy", "database-read"],
+        "tools": ["bash", "file_editor", "qa", "deploy", "github_issue", "logs", "execute_sql"],
     })
     for name in ("alert", "qa", "code", "deploy", "skill-creator", "database-read", "agent-creator"):
         folder = skills_dir / name

@@ -136,71 +136,157 @@ def _as_list(value):
     return None
 
 
-def _agent_public(record: dict) -> dict:
+def _agent_summary(record: dict) -> dict:
     return {
         "id": record["id"],
-        "app_id": record["app_id"],
-        "instructions": record.get("instructions") or "",
-        "skills": record.get("skills") or [],
+        "name": record["id"],
+        "display_name": record.get("display_name") or record["id"],
+        "description": record.get("description") or "",
+        "department": record.get("department") or "General",
+        "model": record.get("model") or "claude-sonnet-4-5",
+        "app_id": record.get("app_id"),
         "tools": record.get("tools") or [],
+        "skills": record.get("skills") or [],
     }
 
 
+def _agent_detail(record: dict) -> dict:
+    return {
+        **_agent_summary(record),
+        "temperature": record.get("temperature", 0.7),
+        "max_tokens": record.get("max_tokens", 42000),
+        "instructions": record.get("instructions") or "",
+    }
+
+
+def _target_id(tool_input: dict) -> str:
+    return (tool_input.get("agent_id") or tool_input.get("name") or "").strip()
+
+
+def _rename_agent(fleet, old_id: str, new_id: str) -> None:
+    current = fleet.get_agent(old_id)
+    current["id"] = new_id
+    fleet.save_agent(current)
+    with fleet._conn() as conn:
+        conn.execute("UPDATE chat_sessions SET agent_id=? WHERE agent_id=?", (new_id, old_id))
+        conn.execute("UPDATE webhooks SET agent_id=? WHERE agent_id=?", (new_id, old_id))
+        conn.execute("DELETE FROM agents WHERE id=?", (old_id,))
+    app = fleet.get_app(current["app_id"])
+    changed = False
+    for key in ("coder_agent", "qa_agent"):
+        if app.get(key) == old_id:
+            app[key] = new_id
+            changed = True
+    if changed:
+        fleet.save_app(app)
+
+
 def _agent_manager(fleet, tool_input: dict, agent: dict) -> dict:
-    """QRT agent_manager, on JOPS records: list, get, create, update, clone, delete."""
-    from fleet.console import create_agent, snapshot
+    """QRT agent_manager. Opt-in. Create requires name, display_name, description, and instructions."""
+    from fleet.console import create_agent
     action = (tool_input.get("action") or "").strip()
-    agent_id = (tool_input.get("agent_id") or "").strip()
     try:
         if action == "list":
-            rows = [_agent_public(row) for row in snapshot(fleet)["agents"]]
-            for row in rows:
-                row.pop("instructions", None)
-            return {"ok": True, "output": rows}
+            with fleet._conn() as conn:
+                rows = [json.loads(row["record"]) for row in conn.execute("SELECT record FROM agents ORDER BY id")]
+            return {"ok": True, "output": {"agents": [_agent_summary(row) for row in rows], "count": len(rows)}}
         if action == "get":
+            agent_id = _target_id(tool_input)
             if not agent_id:
-                return {"ok": False, "output": "get requires agent_id."}
-            return {"ok": True, "output": _agent_public(fleet.get_agent(agent_id))}
+                return {"ok": False, "output": "Error: 'get' requires agent_id."}
+            return {"ok": True, "output": _agent_detail(fleet.get_agent(agent_id))}
         if action == "create":
+            name = (tool_input.get("name") or "").strip()
+            missing = [
+                field for field, value in (
+                    ("name", name),
+                    ("display_name", (tool_input.get("display_name") or "").strip()),
+                    ("description", (tool_input.get("description") or "").strip()),
+                    ("instructions", (tool_input.get("instructions") or "").strip()),
+                ) if not value
+            ]
+            if missing:
+                return {"ok": False, "output": f"Error: 'create' requires: {', '.join(missing)}."}
             saved = create_agent(fleet, {
-                "id": agent_id,
+                "id": name,
                 "app_id": (tool_input.get("app_id") or agent["app_id"]).strip(),
-                "instructions": tool_input.get("instructions") or "",
+                "display_name": tool_input.get("display_name"),
+                "description": tool_input.get("description"),
+                "instructions": tool_input.get("instructions"),
+                "department": tool_input.get("department"),
+                "model": tool_input.get("model"),
+                "temperature": tool_input.get("temperature"),
+                "max_tokens": tool_input.get("max_tokens"),
                 "skills": _as_list(tool_input.get("skills")) or [],
                 "tools": _as_list(tool_input.get("tools")) or [],
             })
-            return {"ok": True, "output": _agent_public(saved)}
+            return {"ok": True, "output": _agent_detail(saved)}
         if action == "update":
+            agent_id = (tool_input.get("agent_id") or "").strip()
             if not agent_id:
-                return {"ok": False, "output": "update requires agent_id."}
+                return {"ok": False, "output": "Error: 'update' requires agent_id."}
+            new_name = (tool_input.get("name") or "").strip()
+            if new_name and new_name != agent_id:
+                from fleet.console import NAME_PATTERN
+                if not NAME_PATTERN.match(new_name):
+                    return {"ok": False, "output": "Error: Agent name must be lowercase letters, numbers, hyphens, and underscores, and start with a letter."}
+                try:
+                    fleet.get_agent(new_name)
+                except KeyError:
+                    pass
+                else:
+                    return {"ok": False, "output": f"Error: An agent named '{new_name}' already exists."}
             current = fleet.get_agent(agent_id)
-            saved = create_agent(fleet, {
-                "id": agent_id,
-                "app_id": (tool_input.get("app_id") or current["app_id"]).strip(),
-                "instructions": current["instructions"] if "instructions" not in tool_input else (tool_input.get("instructions") or ""),
-                "skills": current["skills"] if tool_input.get("skills") is None else (_as_list(tool_input.get("skills")) or []),
-                "tools": current["tools"] if tool_input.get("tools") is None else (_as_list(tool_input.get("tools")) or []),
-            }, replace=True)
-            return {"ok": True, "output": _agent_public(saved)}
+            fields = {"id": agent_id}
+            for key in ("app_id", "display_name", "description", "instructions", "department", "model", "temperature", "max_tokens"):
+                if key in tool_input and tool_input[key] is not None:
+                    fields[key] = tool_input[key]
+            if "skills" in tool_input and tool_input.get("skills") is not None:
+                fields["skills"] = _as_list(tool_input.get("skills")) or []
+            if "tools" in tool_input and tool_input.get("tools") is not None:
+                fields["tools"] = _as_list(tool_input.get("tools")) or []
+            saved = create_agent(fleet, fields, replace=True)
+            if new_name and new_name != agent_id:
+                _rename_agent(fleet, agent_id, new_name)
+                saved = fleet.get_agent(new_name)
+            return {"ok": True, "output": _agent_detail(saved)}
         if action == "clone":
+            agent_id = (tool_input.get("agent_id") or "").strip()
             if not agent_id:
-                return {"ok": False, "output": "clone requires agent_id."}
-            new_id = (tool_input.get("new_id") or "").strip()
-            if not new_id:
-                return {"ok": False, "output": "clone requires new_id."}
+                return {"ok": False, "output": "Error: 'clone' requires agent_id."}
             current = fleet.get_agent(agent_id)
-            saved = create_agent(fleet, {**_agent_public(current), "id": new_id})
-            return {"ok": True, "output": _agent_public(saved)}
+            requested = (tool_input.get("name") or "").strip()
+            if requested:
+                new_id = requested
+                display = requested
+            else:
+                new_id = _clone_id(fleet, current["id"])
+                display = f"{current.get('display_name') or current['id']} (Clone)"
+            saved = create_agent(fleet, {**current, "id": new_id, "display_name": display})
+            return {"ok": True, "output": _agent_detail(saved)}
         if action == "delete":
+            agent_id = (tool_input.get("agent_id") or "").strip()
             if not agent_id:
-                return {"ok": False, "output": "delete requires agent_id."}
-            fleet.get_agent(agent_id)
+                return {"ok": False, "output": "Error: 'delete' requires agent_id."}
+            current = fleet.get_agent(agent_id)
             with fleet._conn() as conn:
                 conn.execute("DELETE FROM agents WHERE id=?", (agent_id,))
-            return {"ok": True, "output": f"Deleted {agent_id}."}
-        return {"ok": False, "output": "action must be list, get, create, update, clone, or delete."}
+            return {"ok": True, "output": f"Agent {agent_id} ('{current.get('display_name') or agent_id}') deleted successfully."}
+        return {"ok": False, "output": "Error: Unknown action. Valid actions: list, get, create, update, delete, clone."}
     except (ValueError, KeyError, json.JSONDecodeError) as exc:
-        return {"ok": False, "output": str(exc)}
+        return {"ok": False, "output": f"Error: {exc}"}
+
+
+def _clone_id(fleet, source: str) -> str:
+    base = f"{source}_clone"
+    candidate = base
+    for index in range(2, 11):
+        try:
+            fleet.get_agent(candidate)
+        except KeyError:
+            return candidate
+        candidate = f"{base}_{index}"
+    raise ValueError(f"Could not generate a unique clone name for '{source}' (tried up to _clone_10).")
 
 
 def _execute_sql(fleet, tool_input: dict, agent: dict) -> dict:
@@ -280,15 +366,21 @@ register(
 )
 register(
     "agent_manager",
-    "List, get, create, update, clone, or delete an agent. Create and update store the instructions as that agent's system prompt. Skills and tools must already exist.",
+    "Manage agents: list, get, create, update, delete, or clone. Opt-in. Create requires name, display_name, description, and instructions. Update changes only the fields that are sent.",
     [
-        Parameter("action", "string", True, "list, get, create, update, clone, or delete."),
-        Parameter("agent_id", "string", False, "Agent id. Lowercase letters, digits, and single hyphens. Required for get, create, update, clone, and delete."),
-        Parameter("new_id", "string", False, "Id for the cloned agent."),
+        Parameter("action", "string", True, "list, get, create, update, delete, or clone."),
+        Parameter("agent_id", "string", False, "Agent id. Required for get, update, delete, and clone."),
+        Parameter("name", "string", False, "Agent id. Lowercase letters, digits, hyphens, and underscores. Required for create. On update, a new name renames the agent. On clone, the new agent's id."),
+        Parameter("display_name", "string", False, "Name shown in the UI. Required for create."),
+        Parameter("description", "string", False, "Short description of what the agent does. Required for create."),
+        Parameter("instructions", "string", False, "System prompt. Required for create. On update, omit it to leave the prompt unchanged."),
+        Parameter("model", "string", False, "Model id. Defaults to claude-sonnet-4-5 on create."),
+        Parameter("temperature", "number", False, "Sampling temperature from 0 to 1. Defaults to 0.7 on create."),
+        Parameter("max_tokens", "integer", False, "Maximum tokens per response. Defaults to 42000 on create."),
+        Parameter("department", "string", False, "Label used to group agents. Defaults to General on create."),
         Parameter("app_id", "string", False, "Product id. Defaults to the current agent's product on create."),
-        Parameter("instructions", "string", False, "System prompt. Required for a useful create. On update, omit it to leave the prompt unchanged."),
-        Parameter("skills", "string", False, "JSON array of skill names. On update, omit to leave them unchanged."),
-        Parameter("tools", "string", False, "JSON array of tool names. On update, omit to leave them unchanged."),
+        Parameter("tools", "string", False, "JSON array of tool names. Omit on update to leave them unchanged."),
+        Parameter("skills", "string", False, "JSON array of skill names. Omit on update to leave them unchanged."),
     ],
     _agent_manager,
 )

@@ -13,6 +13,10 @@ from fleet.tools import names as tool_names
 from fleet.vault import KEY_RE
 
 NAME_PATTERN = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
+DEFAULT_MODEL = "claude-sonnet-4-5"
+DEFAULT_TEMPERATURE = 0.7
+DEFAULT_DEPARTMENT = "General"
+DEFAULT_MAX_TOKENS = 42000
 
 UNAVAILABLE = [
     {
@@ -157,28 +161,77 @@ def _store_declared_secrets(fleet: Fleet, declared: list[str], provided: dict) -
 
 
 def create_agent(fleet: Fleet, record: dict, *, replace: bool = False) -> dict:
-    agent_id = _name(record.get("id") or "", "Agent")
-    app_id = (record.get("app_id") or "").strip()
-    try:
-        fleet.get_app(app_id)
-    except KeyError:
-        raise ValueError("Pick a registered product.") from None
-    skills = _known_skills(fleet, record.get("skills") or [])
-    tools = _known_tools(record.get("tools") or [])
+    """Store one agent. Create requires a name, display name, description, and instructions."""
+    agent_id = _name(record.get("id") or record.get("name") or "", "Agent")
     exists = _agent_exists(fleet, agent_id)
     if exists and not replace:
         raise ValueError(f"An agent named '{agent_id}' already exists.")
     if replace and not exists:
         raise ValueError(f"An agent named '{agent_id}' does not exist.")
+    current = fleet.get_agent(agent_id) if replace else {}
+    app_id = (record.get("app_id") or current.get("app_id") or "").strip()
+    try:
+        fleet.get_app(app_id)
+    except KeyError:
+        raise ValueError("Pick a registered product.") from None
+    skills = _known_skills(fleet, _kept(record, current, "skills", []))
+    tools = _known_tools(_kept(record, current, "tools", []))
+    display_name = str(_kept(record, current, "display_name", "")).strip()
+    description = str(_kept(record, current, "description", "")).strip()
+    instructions = str(_kept(record, current, "instructions", ""))
+    if not display_name:
+        raise ValueError("display_name is required.")
+    if not description:
+        raise ValueError("description is required.")
+    if not instructions.strip():
+        raise ValueError("instructions are required.")
+    department = str(_kept(record, current, "department", DEFAULT_DEPARTMENT)).strip() or DEFAULT_DEPARTMENT
+    model = str(_kept(record, current, "model", DEFAULT_MODEL)).strip() or DEFAULT_MODEL
+    temperature = _temperature(_kept(record, current, "temperature", DEFAULT_TEMPERATURE))
+    max_tokens = _max_tokens(_kept(record, current, "max_tokens", DEFAULT_MAX_TOKENS))
     saved = {
         "id": agent_id,
         "app_id": app_id,
-        "instructions": record.get("instructions") or "",
+        "display_name": display_name,
+        "description": description,
+        "department": department,
+        "model": model,
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+        "instructions": instructions,
         "skills": skills,
         "tools": tools,
     }
     fleet.save_agent(saved)
     return saved
+
+
+def _kept(record: dict, current: dict, key: str, default):
+    if key in record and record[key] is not None:
+        return record[key]
+    if key in current:
+        return current[key]
+    return default
+
+
+def _temperature(value) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise ValueError("temperature must be a number from 0 to 1.") from None
+    if not 0 <= number <= 1:
+        raise ValueError("temperature must be a number from 0 to 1.")
+    return number
+
+
+def _max_tokens(value) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        raise ValueError("max_tokens must be a positive integer.") from None
+    if number < 1:
+        raise ValueError("max_tokens must be a positive integer.")
+    return number
 
 
 def _name(value: str, kind: str) -> str:
@@ -344,8 +397,14 @@ def _agent(agent: dict, issues: list[dict]) -> dict:
     status = "working" if coder and any(row["stage"] in ("in_progress", "pull_request") for row in related) else "idle"
     return {
         "id": agent.get("id"),
-        "name": agent.get("id"),
+        "name": agent.get("display_name") or agent.get("id"),
         "app_id": agent.get("app_id"),
+        "display_name": agent.get("display_name") or agent.get("id"),
+        "description": agent.get("description") or "",
+        "department": agent.get("department") or "General",
+        "model": agent.get("model") or "claude-sonnet-4-5",
+        "temperature": agent.get("temperature", 0.7),
+        "max_tokens": agent.get("max_tokens", 42000),
         "instructions": agent.get("instructions") or "",
         "skills": agent.get("skills") or [],
         "tools": agent.get("tools") or [],

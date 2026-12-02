@@ -50,6 +50,8 @@ export function AgentsPage({ snap, scope, reload }: { snap: Snapshot; scope: str
               <h2>{agent.name}</h2>
               <span className={`pill ${agent.status === 'working' ? 'working' : 'idle'}`}>{agent.status}</span>
             </div>
+            <p>{agent.description}</p>
+            <p className="hint">{agent.department} · {agent.model} · temperature {agent.temperature}</p>
             <p>{agent.instructions}</p>
             <p className="hint">Skills: {agent.skills.join(', ') || 'none'} · Tools: {agent.tools.join(', ') || 'none'}</p>
             <button className="ghost" type="button" onClick={() => setEditing(true)}>Edit agent</button>
@@ -85,6 +87,11 @@ function AgentForm({
   onSaved: (id: string) => void
 }) {
   const [id, setId] = useState(agent?.id || '')
+  const [displayName, setDisplayName] = useState(agent?.display_name || '')
+  const [description, setDescription] = useState(agent?.description || '')
+  const [department, setDepartment] = useState(agent?.department || 'General')
+  const [model, setModel] = useState(agent?.model || 'claude-sonnet-4-5')
+  const [temperature, setTemperature] = useState(String(agent?.temperature ?? 0.7))
   const [appId, setAppId] = useState(agent?.app_id || productDefault)
   const [instructions, setInstructions] = useState(agent?.instructions || '')
   const [skills, setSkills] = useState<string[]>(agent?.skills || [])
@@ -96,7 +103,19 @@ function AgentForm({
   async function submit() {
     setError('')
     try {
-      await saveAgent({ id, app_id: appId, instructions, skills, tools, replace: Boolean(agent) })
+      await saveAgent({
+        id,
+        app_id: appId,
+        display_name: displayName,
+        description,
+        department,
+        model,
+        temperature: Number(temperature),
+        instructions,
+        skills,
+        tools,
+        replace: Boolean(agent),
+      })
       onSaved(id.trim())
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Agent was not saved.')
@@ -105,7 +124,12 @@ function AgentForm({
   return (
     <article className="card">
       <div className="card-head"><h2>{agent ? `Edit ${agent.name}` : 'New agent'}</h2></div>
-      <label className="field">Name<input value={id} disabled={Boolean(agent)} onChange={event => setId(event.target.value)} placeholder="rivet-watch" /></label>
+      <label className="field">Id<input value={id} disabled={Boolean(agent)} onChange={event => setId(event.target.value)} placeholder="rivet-watch" /></label>
+      <label className="field">Display name<input value={displayName} onChange={event => setDisplayName(event.target.value)} placeholder="Rivet Watch" /></label>
+      <label className="field">Description<input value={description} onChange={event => setDescription(event.target.value)} /></label>
+      <label className="field">Department<input value={department} onChange={event => setDepartment(event.target.value)} /></label>
+      <label className="field">Model<input value={model} onChange={event => setModel(event.target.value)} /></label>
+      <label className="field">Temperature<input value={temperature} onChange={event => setTemperature(event.target.value)} /></label>
       <label className="field">Product
         <select value={appId} onChange={event => setAppId(event.target.value)}>
           {snap.products.map(product => <option key={product.id} value={product.id}>{product.name}</option>)}

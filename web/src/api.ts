@@ -18,6 +18,12 @@ export type Agent = {
   id: string
   name: string
   app_id: string
+  display_name: string
+  description: string
+  department: string
+  model: string
+  temperature: number
+  max_tokens: number
   instructions: string
   skills: string[]
   tools: string[]
@@ -225,6 +231,11 @@ export async function deleteVariable(key: string): Promise<void> {
 export async function saveAgent(agent: {
   id: string
   app_id: string
+  display_name: string
+  description: string
+  department: string
+  model: string
+  temperature: number
   instructions: string
   skills: string[]
   tools: string[]

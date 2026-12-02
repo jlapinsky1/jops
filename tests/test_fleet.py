@@ -391,7 +391,7 @@ class FleetTest(unittest.TestCase):
 
     def test_tools_come_from_one_registry(self):
         from fleet.tools import catalog, names, schemas_for
-        self.assertEqual(names(), ("bash", "file_editor", "qa", "deploy", "github_issue", "logs", "execute_sql"))
+        self.assertEqual(names(), ("bash", "file_editor", "qa", "deploy", "github_issue", "logs", "agent_manager", "execute_sql"))
         offered = schemas_for({"qa", "bash"})
         self.assertEqual([item["name"] for item in offered], ["bash", "qa"])
         self.assertIn("description", offered[0]["input_schema"]["properties"]["command"])
@@ -544,6 +544,39 @@ class FleetTest(unittest.TestCase):
         self.assertIsNone(read_session(self.fleet, flipped))
         self.assertEqual(safe_next("https://evil.example"), "/")
         self.assertEqual(safe_next("/sessions"), "/sessions")
+
+    def test_agent_creator_updates_the_prompt_and_keeps_other_grants(self):
+        from fleet.loop import build_turn
+        agent = self.fleet.get_agent("rivet-coder")
+        created = self.fleet.execute_tool("agent_manager", {
+            "action": "create",
+            "agent_id": "rivet-research",
+            "instructions": "Research a failed Rivet step. Read logs, then the database.",
+            "skills": '["database-read"]',
+            "tools": '["logs", "execute_sql"]',
+        }, agent)
+        self.assertTrue(created["ok"], created["output"])
+        self.assertEqual(created["output"]["skills"], ["database-read"])
+        updated = self.fleet.execute_tool("agent_manager", {
+            "action": "update",
+            "agent_id": "rivet-research",
+            "instructions": "Research a failed Rivet step. Open the database-read skill before writing SQL.",
+        }, agent)
+        self.assertTrue(updated["ok"], updated["output"])
+        self.assertEqual(updated["output"]["tools"], ["logs", "execute_sql"])
+        self.assertIn("database-read skill", updated["output"]["instructions"])
+        refused = self.fleet.execute_tool("agent_manager", {
+            "action": "create",
+            "agent_id": "rivet-research",
+            "instructions": "again",
+        }, agent)
+        self.assertFalse(refused["ok"])
+        system, tools = build_turn(self.fleet, agent)
+        self.assertIn("skill_agent_creator", [item["name"] for item in tools])
+        self.assertIn("agent_manager", [item["name"] for item in tools])
+        self.assertNotIn("Research a failed Rivet step", system)
+        loaded = self.fleet.execute_tool("skill_agent_creator", {}, agent)
+        self.assertIn("references/prompt.md", loaded["output"])
 
     def test_direct_deploy_is_refused_without_a_passing_qa_run(self):
         issue = self.fleet.report_issue("rivet", "x", "y", business_id="b", user_id="u")

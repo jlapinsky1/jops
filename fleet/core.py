@@ -873,17 +873,17 @@ def seed_rivet(fleet: Fleet, catalog_path: Path, skills_dir: Path, checkout: str
         "id": "rivet-qa",
         "app_id": "rivet",
         "instructions": "Run the Rivet regression suite. Read logs and the database when a step fails. Do not deploy.",
-        "skills": ["qa", "database-read"],
-        "tools": ["qa", "bash", "logs", "execute_sql"],
+        "skills": ["qa", "database-read", "agent-creator"],
+        "tools": ["qa", "bash", "logs", "execute_sql", "agent_manager"],
     })
     fleet.save_agent({
         "id": "rivet-coder",
         "app_id": "rivet",
         "instructions": "Fix the GitHub issue on a branch. Read the logs and the database before editing. Run QA. Deploy only after QA passes. Never commit on the default branch.",
-        "skills": ["code", "deploy", "database-read"],
-        "tools": ["bash", "file_editor", "qa", "deploy", "github_issue", "logs", "execute_sql"],
+        "skills": ["code", "deploy", "database-read", "agent-creator"],
+        "tools": ["bash", "file_editor", "qa", "deploy", "github_issue", "logs", "execute_sql", "agent_manager"],
     })
-    for name in ("alert", "qa", "code", "deploy", "skill-creator", "database-read"):
+    for name in ("alert", "qa", "code", "deploy", "skill-creator", "database-read", "agent-creator"):
         folder = skills_dir / name
         path = folder / "SKILL.md"
         if path.exists():

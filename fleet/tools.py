@@ -6,6 +6,7 @@ and the model loop all read this list.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from typing import Callable
 
@@ -122,6 +123,86 @@ def _logs(fleet, tool_input: dict, agent: dict) -> dict:
     return breakdown(fleet, app["id"], tool_input.get("workflow"), tool_input.get("step"))
 
 
+def _as_list(value):
+    if value is None:
+        return None
+    if isinstance(value, list):
+        return value
+    if isinstance(value, str) and value.strip():
+        parsed = json.loads(value)
+        if not isinstance(parsed, list):
+            raise ValueError("skills and tools must be a list of names.")
+        return parsed
+    return None
+
+
+def _agent_public(record: dict) -> dict:
+    return {
+        "id": record["id"],
+        "app_id": record["app_id"],
+        "instructions": record.get("instructions") or "",
+        "skills": record.get("skills") or [],
+        "tools": record.get("tools") or [],
+    }
+
+
+def _agent_manager(fleet, tool_input: dict, agent: dict) -> dict:
+    """QRT agent_manager, on JOPS records: list, get, create, update, clone, delete."""
+    from fleet.console import create_agent, snapshot
+    action = (tool_input.get("action") or "").strip()
+    agent_id = (tool_input.get("agent_id") or "").strip()
+    try:
+        if action == "list":
+            rows = [_agent_public(row) for row in snapshot(fleet)["agents"]]
+            for row in rows:
+                row.pop("instructions", None)
+            return {"ok": True, "output": rows}
+        if action == "get":
+            if not agent_id:
+                return {"ok": False, "output": "get requires agent_id."}
+            return {"ok": True, "output": _agent_public(fleet.get_agent(agent_id))}
+        if action == "create":
+            saved = create_agent(fleet, {
+                "id": agent_id,
+                "app_id": (tool_input.get("app_id") or agent["app_id"]).strip(),
+                "instructions": tool_input.get("instructions") or "",
+                "skills": _as_list(tool_input.get("skills")) or [],
+                "tools": _as_list(tool_input.get("tools")) or [],
+            })
+            return {"ok": True, "output": _agent_public(saved)}
+        if action == "update":
+            if not agent_id:
+                return {"ok": False, "output": "update requires agent_id."}
+            current = fleet.get_agent(agent_id)
+            saved = create_agent(fleet, {
+                "id": agent_id,
+                "app_id": (tool_input.get("app_id") or current["app_id"]).strip(),
+                "instructions": current["instructions"] if "instructions" not in tool_input else (tool_input.get("instructions") or ""),
+                "skills": current["skills"] if tool_input.get("skills") is None else (_as_list(tool_input.get("skills")) or []),
+                "tools": current["tools"] if tool_input.get("tools") is None else (_as_list(tool_input.get("tools")) or []),
+            }, replace=True)
+            return {"ok": True, "output": _agent_public(saved)}
+        if action == "clone":
+            if not agent_id:
+                return {"ok": False, "output": "clone requires agent_id."}
+            new_id = (tool_input.get("new_id") or "").strip()
+            if not new_id:
+                return {"ok": False, "output": "clone requires new_id."}
+            current = fleet.get_agent(agent_id)
+            saved = create_agent(fleet, {**_agent_public(current), "id": new_id})
+            return {"ok": True, "output": _agent_public(saved)}
+        if action == "delete":
+            if not agent_id:
+                return {"ok": False, "output": "delete requires agent_id."}
+            fleet.get_agent(agent_id)
+            with fleet._conn() as conn:
+                conn.execute("DELETE FROM agents WHERE id=?", (agent_id,))
+            return {"ok": True, "output": f"Deleted {agent_id}."}
+        return {"ok": False, "output": "action must be list, get, create, update, clone, or delete."}
+    except (ValueError, KeyError, json.JSONDecodeError) as exc:
+        return {"ok": False, "output": str(exc)}
+
+
 def _execute_sql(fleet, tool_input: dict, agent: dict) -> dict:
     from fleet.sql_read import run_query
     from fleet.vault import redact
@@ -196,6 +277,20 @@ register(
         Parameter("step", "string", False, "Limit the breakdown to one step."),
     ],
     _logs,
+)
+register(
+    "agent_manager",
+    "List, get, create, update, clone, or delete an agent. Create and update store the instructions as that agent's system prompt. Skills and tools must already exist.",
+    [
+        Parameter("action", "string", True, "list, get, create, update, clone, or delete."),
+        Parameter("agent_id", "string", False, "Agent id. Lowercase letters, digits, and single hyphens. Required for get, create, update, clone, and delete."),
+        Parameter("new_id", "string", False, "Id for the cloned agent."),
+        Parameter("app_id", "string", False, "Product id. Defaults to the current agent's product on create."),
+        Parameter("instructions", "string", False, "System prompt. Required for a useful create. On update, omit it to leave the prompt unchanged."),
+        Parameter("skills", "string", False, "JSON array of skill names. On update, omit to leave them unchanged."),
+        Parameter("tools", "string", False, "JSON array of tool names. On update, omit to leave them unchanged."),
+    ],
+    _agent_manager,
 )
 register(
     "execute_sql",

@@ -32,8 +32,8 @@ Creating an agent in Mission Control picks the app, writes the instructions, and
 
 Two agents are seeded for the first app:
 
-- A QA agent, skills `qa` and `database-read`, tools `qa`, `bash`, `logs`, and `execute_sql`. It runs the suite, reads logs and the database, and does not deploy.
-- A coder agent, skills `code`, `deploy`, and `database-read`, tools `bash`, `file_editor`, `qa`, `deploy`, `github_issue`, `logs`, and `execute_sql`.
+- A QA agent, skills `qa`, `database-read`, and `agent-creator`, tools `qa`, `bash`, `logs`, `execute_sql`, and `agent_manager`. It runs the suite, reads logs and the database, and does not deploy.
+- A coder agent, skills `code`, `deploy`, `database-read`, and `agent-creator`, tools `bash`, `file_editor`, `qa`, `deploy`, `github_issue`, `logs`, `execute_sql`, and `agent_manager`.
 
 Code lives in `fleet/console.py` (`create_agent`), `fleet/loop.py` (`build_turn`, `dispatch`), and `fleet/core.py` (`run_agent`, `continue_transcript`). The Agents page is `web/src/pages/work.tsx`.
 
@@ -45,7 +45,7 @@ Calling `skill_{name}` returns the `SKILL.md` body and the list of other files. 
 
 The script runs in a short-lived process. The parent starts from a scrubbed environment. The child is given every Settings variable and reads the names it needs. The run times out after 30 seconds. Output is capped and redacted. Bash and the model request do not receive those variables.
 
-Seeded skills are `alert`, `qa`, `code`, `deploy`, `skill-creator`, and `database-read`. `skill-creator` is the procedure for adding another skill in this shape. `database-read` tells the agent when a failed step should be checked with `execute_sql`, and `references/work-items.md` names the columns to compare.
+Seeded skills are `alert`, `qa`, `code`, `deploy`, `skill-creator`, `database-read`, and `agent-creator`. `skill-creator` is the procedure for adding another skill in this shape. `database-read` tells the agent when a failed step should be checked with `execute_sql`, and `references/work-items.md` names the columns to compare.
 
 Code lives in `fleet/loop.py`, `fleet/skill_md.py`, `fleet/skill_runner.py`, and `skills/`.
 
@@ -64,6 +64,7 @@ The model receives an engine tool when it is checked on that agent. `skill_resou
 | `github_issue` | List, create, comment, close, or code an issue, or open a pull request. `work` checks out `jops/issue-{number}` and runs the coder. | The GitHub token stays inside this function. A stored `github_token` is the client. Tests pass an in-memory client. |
 | `logs` | Netlify and Render log lines counted per catalog step: ok, failed, and the last error. | `netlify_token`, `render_token`, and `render_service` stay inside this function. A missing token or service id is reported on that source. |
 | `execute_sql` | One read-only query. PostgreSQL is opened read-only. Writes and a second statement are refused. | `SUPABASE_DB_URL` stays in Settings. The model passes the SQL only. |
+| `agent_manager` | List, get, create, update, clone, or delete an agent. The instructions field is that agent's system prompt. | A skill or tool name that is not already registered. |
 
 `Fleet.execute_tool` calls `dispatch`. A skill tool or `skill_resource` is handled there. Every other name is this registry.
 

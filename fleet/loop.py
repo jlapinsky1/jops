@@ -90,10 +90,21 @@ def _load(fleet, skill_name: str, context: str | None) -> dict:
     return {"ok": True, "output": "\n".join(parts)}
 
 
+_EDIT_ACTIONS = {"create_skill", "write", "str_replace", "insert", "delete"}
+_FILE_CAP = 100_000
+
+
 def _resource(fleet, tool_input: dict, agent: dict) -> dict:
     action = (tool_input.get("action") or "").strip()
     skill_name = (tool_input.get("skill_name") or "").strip()
     allowed = set(agent.get("skills") or [])
+    if action in _EDIT_ACTIONS:
+        if "skill-creator" not in allowed:
+            return {"ok": False, "output": "This agent does not carry skill-creator."}
+        try:
+            return _edit_skill(fleet, action, skill_name, tool_input)
+        except ValueError as exc:
+            return {"ok": False, "output": str(exc)}
     if skill_name not in allowed:
         return {"ok": False, "output": "This agent does not carry that skill."}
     if action == "list":
@@ -116,22 +127,151 @@ def _resource(fleet, tool_input: dict, agent: dict) -> dict:
             return run_skill_script(fleet, skill_name)
         except ValueError as exc:
             return {"ok": False, "output": str(exc)}
-    return {"ok": False, "output": "action must be list, resource, or execute."}
+    return {"ok": False, "output": "action must be list, resource, execute, write, str_replace, insert, delete, or create_skill."}
+
+
+def _edit_skill(fleet, action: str, skill_name: str, tool_input: dict) -> dict:
+    """QRT skill_resource edits. create_skill makes a new skill. The other actions change its files."""
+    if action == "create_skill":
+        content = tool_input.get("content") or ""
+        if not str(content).strip():
+            return {"ok": False, "output": "Error: 'content' is required for 'create_skill' action (provide SKILL.md text)."}
+        if len(content.encode()) > _FILE_CAP:
+            return {"ok": False, "output": f"Validation error — file too large: {len(content.encode()):,} bytes exceeds limit of {_FILE_CAP:,} bytes."}
+        try:
+            parsed, _body = parse_skill_md(content)
+        except ValueError as exc:
+            return {"ok": False, "output": f"Validation error — SKILL.md rejected:\n{exc}"}
+        if parsed["name"] != skill_name:
+            return {"ok": False, "output": f"Validation error: frontmatter name '{parsed['name']}' must equal the registered skill name '{skill_name}'."}
+        if _skill(fleet, skill_name):
+            return {"ok": False, "output": f"Error creating skill: A skill named '{skill_name}' already exists."}
+        fleet.save_skill(skill_name, content)
+        return {"ok": True, "output": f"Skill '{skill_name}' created successfully. It is immediately activatable. Add more files with action='write'."}
+    if not _skill(fleet, skill_name):
+        return {"ok": False, "output": f"Skill '{skill_name}' not found."}
+    path = _skill_path(tool_input.get("path") or "")
+    if action == "write":
+        content = tool_input.get("content")
+        if content is None:
+            return {"ok": False, "output": "Error: 'content' is required for 'write' action."}
+        text = str(content)
+        _reject_large(text)
+        if path == "SKILL.md":
+            _require_skill_md(text, skill_name)
+            fleet.save_skill(skill_name, text)
+        else:
+            _write_file(fleet, skill_name, path, text)
+        return {"ok": True, "output": f"File '{path}' written successfully to skill '{skill_name}'."}
+    if action == "delete":
+        if path == "SKILL.md":
+            return {"ok": False, "output": "Cannot delete SKILL.md. To remove the entire skill, use the Skills page."}
+        if _file(fleet, skill_name, path) is None:
+            return {"ok": False, "output": f"File '{path}' not found in skill '{skill_name}'."}
+        with fleet._conn() as conn:
+            conn.execute("DELETE FROM skill_files WHERE skill_name=? AND path=?", (skill_name, path))
+        return {"ok": True, "output": f"File '{path}' deleted from skill '{skill_name}'."}
+    text = _read_skill_text(fleet, skill_name, path)
+    if text is None:
+        return {"ok": False, "output": f"File '{path}' not found in skill '{skill_name}'."}
+    if action == "str_replace":
+        old = tool_input.get("old_str")
+        if old is None:
+            return {"ok": False, "output": "Error: 'old_str' is required for 'str_replace' action."}
+        found = text.count(old)
+        if found == 0:
+            return {"ok": False, "output": "Error: The specified text was not found in the file."}
+        if found > 1:
+            return {"ok": False, "output": f"Error: Found {found} occurrences of the specified text. The replacement must be unique."}
+        new_str = tool_input.get("new_str")
+        updated = text.replace(old, "" if new_str is None else str(new_str), 1)
+        _store_skill_text(fleet, skill_name, path, updated)
+        return {"ok": True, "output": f"Successfully replaced text in '{path}' of skill '{skill_name}'."}
+    if action == "insert":
+        if tool_input.get("insert_line") is None:
+            return {"ok": False, "output": "Error: 'insert_line' is required for 'insert' action."}
+        if tool_input.get("new_str") is None:
+            return {"ok": False, "output": "Error: 'new_str' is required for 'insert' action."}
+        try:
+            insert_line = int(tool_input.get("insert_line"))
+        except (TypeError, ValueError):
+            return {"ok": False, "output": "Error: 'insert_line' must be an integer."}
+        lines = text.splitlines(keepends=True)
+        if insert_line < 0 or insert_line > len(lines):
+            return {"ok": False, "output": f"Invalid line number. The file has {len(lines)} lines."}
+        insert_str = str(tool_input.get("new_str"))
+        if insert_line < len(lines) and not insert_str.endswith("\n"):
+            insert_str += "\n"
+        lines.insert(insert_line, insert_str)
+        _store_skill_text(fleet, skill_name, path, "".join(lines))
+        return {"ok": True, "output": f"Successfully inserted text after line {insert_line} in '{path}' of skill '{skill_name}'."}
+    return {"ok": False, "output": "action must be list, resource, execute, write, str_replace, insert, delete, or create_skill."}
+
+
+def _skill_path(path: str) -> str:
+    cleaned = str(path).replace("\\", "/").strip()
+    if not cleaned or cleaned.startswith("/") or ".." in cleaned.split("/"):
+        raise ValueError("Validation error — path rejected: path must be relative and stay inside the skill.")
+    if cleaned != "SKILL.md" and not cleaned.startswith(("scripts/", "references/", "assets/", "examples/")):
+        raise ValueError("Validation error — path rejected: use SKILL.md or a file under scripts/, references/, assets/, or examples/.")
+    if cleaned.endswith("/"):
+        raise ValueError("Validation error — path rejected: path must be a file.")
+    return cleaned
+
+
+def _reject_large(text: str) -> None:
+    if len(text.encode()) > _FILE_CAP:
+        raise ValueError(f"Validation error — file too large: {len(text.encode()):,} bytes exceeds limit of {_FILE_CAP:,} bytes.")
+
+
+def _require_skill_md(text: str, skill_name: str) -> None:
+    parsed, _body = parse_skill_md(text)
+    if parsed["name"] != skill_name:
+        raise ValueError(f"Validation error: frontmatter name '{parsed['name']}' must equal skill name '{skill_name}'.")
+
+
+def _read_skill_text(fleet, skill_name: str, path: str) -> str | None:
+    if path == "SKILL.md":
+        record = _skill(fleet, skill_name)
+        return record["instructions"] if record else None
+    return _file(fleet, skill_name, path)
+
+
+def _store_skill_text(fleet, skill_name: str, path: str, text: str) -> None:
+    _reject_large(text)
+    if path == "SKILL.md":
+        _require_skill_md(text, skill_name)
+        fleet.save_skill(skill_name, text)
+        return
+    _write_file(fleet, skill_name, path, text)
+
+
+def _write_file(fleet, skill_name: str, path: str, text: str) -> None:
+    with fleet._conn() as conn:
+        conn.execute(
+            """INSERT INTO skill_files(skill_name, path, content) VALUES(?,?,?)
+               ON CONFLICT(skill_name, path) DO UPDATE SET content=excluded.content""",
+            (skill_name, path, text),
+        )
 
 
 def _resource_schema() -> dict:
     return {
         "name": "skill_resource",
         "description": (
-            "Read a skill file or execute its script after the skill has been loaded. "
-            "execute runs scripts/main.py. That process receives Settings variables. Bash does not."
+            "Read or edit a skill, or create one. execute runs scripts/main.py and that process receives Settings variables. "
+            "create_skill, write, str_replace, insert, and delete require the skill-creator skill."
         ),
         "input_schema": {
             "type": "object",
             "properties": {
-                "skill_name": {"type": "string", "description": "Skill to open."},
-                "action": {"type": "string", "description": "list, resource, or execute."},
-                "path": {"type": "string", "description": "SKILL.md or scripts/main.py. Defaults depend on the action."},
+                "skill_name": {"type": "string", "description": "Skill to open. For create_skill, the new skill name."},
+                "action": {"type": "string", "description": "list, resource, execute, write, str_replace, insert, delete, or create_skill."},
+                "path": {"type": "string", "description": "SKILL.md or a file under scripts/, references/, assets/, or examples/."},
+                "content": {"type": "string", "description": "Full file text for write, or the SKILL.md text for create_skill."},
+                "old_str": {"type": "string", "description": "Exact text to replace. It must match once."},
+                "new_str": {"type": "string", "description": "Replacement for str_replace, or the text to insert."},
+                "insert_line": {"type": "integer", "description": "Insert new_str after this line. 0 inserts before the first line."},
             },
             "required": ["skill_name", "action"],
         },

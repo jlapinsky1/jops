@@ -32,7 +32,7 @@ Creating an agent in Mission Control picks the app, writes the display name, des
 
 Three agents are seeded for the first app:
 
-- A general chat, skill `agent-creator`, tool `agent_manager`. A session on this agent creates an agent or rewrites a prompt. It does not run the suite or deploy.
+- A general chat, skills `agent-creator` and `skill-creator`, tool `agent_manager`. A session on this agent creates or revises an agent, and creates a skill. A skill is the tool a later session calls as `skill_{name}`. It does not run the suite or deploy.
 - A QA agent, skills `qa` and `database-read`, tools `qa`, `bash`, `logs`, and `execute_sql`. It runs the suite, reads logs and the database, and does not deploy.
 - A coder agent, skills `code`, `deploy`, and `database-read`, tools `bash`, `file_editor`, `qa`, `deploy`, `github_issue`, `logs`, and `execute_sql`.
 
@@ -42,7 +42,7 @@ Code lives in `fleet/console.py` (`create_agent`), `fleet/loop.py` (`build_turn`
 
 A skill is a procedure plus the files the procedure asks for. Frontmatter requires `name` and `description`. `name` is lowercase letters, digits, and single hyphens, and it must match the name the skill is stored under. The description is the catalog line in the system prompt. An optional `secrets:` list names credentials the procedure expects. That list is documentation. The script receives every Settings variable.
 
-Calling `skill_{name}` returns the `SKILL.md` body and the list of other files. `references/*.md` (the resource notes), `assets/`, and `examples/` come back from `skill_resource` with `action=resource`. `action=execute` runs a script under `scripts/`. The Skills page can run `scripts/main.py` the same way.
+Calling `skill_{name}` returns the `SKILL.md` body and the list of other files. `references/*.md` (the resource notes), `assets/`, and `examples/` come back from `skill_resource` with `action=resource`. `action=execute` runs `scripts/main.py`. The general chat carries `skill-creator`, and only that grant can `create_skill`, `write`, `str_replace`, `insert`, or `delete`. The Skills page can run `scripts/main.py` the same way.
 
 The script runs in a short-lived process. The parent starts from a scrubbed environment. The child is given every Settings variable and reads the names it needs. The run times out after 30 seconds. Output is capped and redacted. Bash and the model request do not receive those variables.
 

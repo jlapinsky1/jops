@@ -64,7 +64,7 @@ A skill is a set of files stored for that skill name.
 
 `skill_resource` is added to the request automatically when the agent carries any skill. It is not an engine-tool checkbox.
 
-Its actions are the QRT set: `list`, `resource`, `execute`, `write`, `str_replace`, `insert`, `delete`, `create_skill`. `list`, `resource`, and `execute` are the ones the loop runs today. The editing actions belong on this same tool. They do not become a second prompt or a special case in the session handler.
+Its actions are the QRT set: `list`, `resource`, `execute`, `write`, `str_replace`, `insert`, `delete`, `create_skill`. `list`, `resource`, and `execute` run for a skill the agent carries. The editing actions run on this same tool when the agent carries `skill-creator`. They do not become a second prompt or a special case in the session handler.
 
 `execute` runs the skill script in a short-lived process. That process receives Settings variables. Bash does not. Output is redacted before it is stored.
 

@@ -5,6 +5,27 @@ description: Create a new JOPS skill with a validated SKILL.md, encrypted creden
 
 # Skill creator
 
+A skill is the way a chat adds a new tool. The model calls it as `skill_{name}`. Create it with `skill_resource`. Do not edit `fleet/tools.py`.
+
+## Create
+
+Call `skill_resource` with `action=create_skill`. `skill_name` is the new name. `content` is the full SKILL.md. The frontmatter `name` must equal `skill_name`.
+
+```text
+skill_name: git-reader
+action: create_skill
+content: the SKILL.md below
+```
+
+Then add files with `action=write`:
+
+- `references/notes.md` for long notes
+- `scripts/main.py` for the only script this service runs
+
+`action=list` shows the files. `action=resource` reads one. `str_replace` and `insert` edit a file. `old_str` must match once. `delete` removes a file and cannot remove SKILL.md.
+
+After it is saved, grant the skill to an agent with `agent_manager` when the person wants that agent to use it.
+
 A skill is a SKILL.md record plus an optional `scripts/main.py`. The markdown is the instructions. The script is the only code that receives credentials.
 
 ## SKILL.md

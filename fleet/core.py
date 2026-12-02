@@ -879,13 +879,13 @@ def seed_rivet(fleet: Fleet, catalog_path: Path, skills_dir: Path, checkout: str
         "id": "general",
         "app_id": "rivet",
         "display_name": "General",
-        "description": "Ask a general question, or create and revise an agent.",
+        "description": "Ask a general question, create or revise an agent, or add a skill.",
         "department": "General",
         "model": "claude-sonnet-4-5",
         "temperature": 0.7,
         "max_tokens": 42000,
         "instructions": "You are a helpful assistant. You are given a task and you need to answer it.",
-        "skills": ["agent-creator"],
+        "skills": ["agent-creator", "skill-creator"],
         "tools": ["agent_manager"],
     })
     fleet.save_agent({

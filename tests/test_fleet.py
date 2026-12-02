@@ -553,7 +553,7 @@ class FleetTest(unittest.TestCase):
         general = self.fleet.get_agent("general")
         coder = self.fleet.get_agent("rivet-coder")
         qa = self.fleet.get_agent("rivet-qa")
-        self.assertEqual(general["skills"], ["agent-creator"])
+        self.assertEqual(general["skills"], ["agent-creator", "skill-creator"])
         self.assertEqual(general["tools"], ["agent_manager"])
         self.assertNotIn("agent_manager", coder["tools"])
         self.assertNotIn("agent-creator", coder["skills"])
@@ -600,6 +600,27 @@ class FleetTest(unittest.TestCase):
         self.assertIn("references/prompt.md", loaded["output"])
         guide = self.fleet.execute_tool("skill_resource", {"skill_name": "agent-creator", "action": "resource", "path": "references/prompt.md"}, general)
         self.assertIn("Grant the smallest set of tools", guide["output"])
+        self.assertIn("skill_skill_creator", [item["name"] for item in tools])
+        created_skill = self.fleet.execute_tool("skill_resource", {
+            "skill_name": "git-reader",
+            "action": "create_skill",
+            "content": "---\nname: git-reader\ndescription: Read git history.\n---\n\n# Git reader\n",
+        }, general)
+        self.assertTrue(created_skill["ok"], created_skill["output"])
+        written = self.fleet.execute_tool("skill_resource", {
+            "skill_name": "git-reader",
+            "action": "write",
+            "path": "references/notes.md",
+            "content": "Read the log before the diff.",
+        }, general)
+        self.assertTrue(written["ok"], written["output"])
+        refused = self.fleet.execute_tool("skill_resource", {
+            "skill_name": "other",
+            "action": "create_skill",
+            "content": "---\nname: other\ndescription: No.\n---\n\n# No\n",
+        }, coder)
+        self.assertFalse(refused["ok"])
+        self.assertIn("skill-creator", refused["output"])
 
     def test_direct_deploy_is_refused_without_a_passing_qa_run(self):
         issue = self.fleet.report_issue("rivet", "x", "y", business_id="b", user_id="u")

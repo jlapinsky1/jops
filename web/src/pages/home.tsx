@@ -1,10 +1,8 @@
-import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import type { Snapshot } from '../api'
-import { ask } from '../api'
 import { activity, stageLabel, unavailable } from '../model'
 
-export function Home({ snap, reload }: { snap: Snapshot; reload: () => void }) {
+export function Home({ snap }: { snap: Snapshot }) {
   const working = snap.agents.filter(agent => agent.status === 'working').length
   const idle = snap.agents.length - working
   const tokens = unavailable(snap, 'tokens')
@@ -111,54 +109,16 @@ export function Home({ snap, reload }: { snap: Snapshot; reload: () => void }) {
           </div>
         </article>
       </div>
-      <div className="grid cols-2" style={{ marginTop: 14 }}>
-        <article className="card">
-          <div className="card-head"><h2>Quick actions</h2></div>
-          <div className="actions">
-            <Link className="primary" to="/agents">View agents</Link>
-            <Link className="ghost" to="/skills">Skills</Link>
-            <Link className="ghost" to="/incidents">Incidents</Link>
-            <Link className="ghost" to="/catalog">Watched steps</Link>
-          </div>
-        </article>
-        <Oversight snap={snap} scope="all" onSent={reload} />
-      </div>
+      <article className="card" style={{ marginTop: 14 }}>
+        <div className="card-head"><h2>Quick actions</h2></div>
+        <div className="actions">
+          <Link className="primary" to="/agents">View agents</Link>
+          <Link className="ghost" to="/skills">Skills</Link>
+          <Link className="ghost" to="/incidents">Incidents</Link>
+          <Link className="ghost" to="/catalog">Watched steps</Link>
+        </div>
+      </article>
     </>
-  )
-}
-
-export function Oversight({ snap, scope, onSent }: { snap: Snapshot; scope: string; onSent: () => void }) {
-  const [text, setText] = useState('')
-  const [pending, setPending] = useState(false)
-  const messages = snap.messages.filter(message => message.scope === scope)
-  async function send() {
-    if (!text.trim() || pending) return
-    setPending(true)
-    try {
-      await ask(scope, text.trim())
-      setText('')
-      onSent()
-    } finally {
-      setPending(false)
-    }
-  }
-  return (
-    <article className="card chat">
-      <div className="card-head">
-        <h2>Oversight</h2>
-        <span>Answered from JOPS records</span>
-      </div>
-      <div className="thread">
-        {messages.length === 0 && <p className="empty">Ask what is open, which customers are on an issue, or whether token cost is known.</p>}
-        {messages.map(message => (
-          <div key={message.id} className={`bubble ${message.role === 'user' ? 'user' : 'assistant'}`}>{message.body}</div>
-        ))}
-      </div>
-      <div className="composer">
-        <input value={text} placeholder="Ask about the portfolio" onChange={event => setText(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') send() }} />
-        <button className="primary" type="button" onClick={send} disabled={pending}>Send</button>
-      </div>
-    </article>
   )
 }
 

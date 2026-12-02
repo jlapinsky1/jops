@@ -10,7 +10,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 
 from fleet.console import (
-    add_message, compose_answer, create_agent, create_chat_session, create_skill,
+    create_agent, create_chat_session, create_skill,
     post_session_message, save_skill, set_session_agent, snapshot,
 )
 from fleet.skill_runner import run_skill_script
@@ -318,21 +318,6 @@ def create_app(fleet: Fleet) -> FastAPI:
         token = request.headers.get("x-webhook-token") or request.query_params.get("token") or ""
         status, body = receive(fleet, hook_id, token, payload)
         return JSONResponse(body, status_code=status)
-
-    @app.post("/api/console/ask")
-    async def console_ask(request: Request):
-        if not console_allowed(request):
-            return JSONResponse({"error": "unauthorized"}, status_code=401)
-        body = await request.json()
-        scope = body.get("scope") or "all"
-        question = (body.get("message") or "").strip()
-        if not question:
-            return JSONResponse({"error": "message is required"}, status_code=400)
-        snap = snapshot(fleet)
-        answer = compose_answer(snap, scope, question)
-        add_message(fleet, scope, "user", question)
-        saved = add_message(fleet, scope, "assistant", answer)
-        return {"answer": answer, "message": saved, "source": "jops-records"}
 
     @app.post("/runs/coder")
     async def run_coder(request: Request):

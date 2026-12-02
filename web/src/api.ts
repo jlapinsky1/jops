@@ -148,17 +148,6 @@ export async function sendChatMessage(sessionId: number, message: string): Promi
   return data.answer as string
 }
 
-export async function ask(scope: string, message: string): Promise<string> {
-  const response = await fetch('/api/console/ask', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ scope, message }),
-  })
-  if (!response.ok) throw new Error('JOPS could not answer.')
-  const data = await response.json()
-  return data.answer as string
-}
-
 export async function saveSkill(
   name: string,
   instructions: string,

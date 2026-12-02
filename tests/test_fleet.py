@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from fleet.console import compose_answer, create_agent, create_chat_session, create_skill, post_session_message, set_session_agent, snapshot
+from fleet.console import create_agent, create_chat_session, create_skill, post_session_message, set_session_agent, snapshot
 from fleet.core import Fleet, MemoryGitHub, LiveGitHub, check_git_command, seed_rivet
 from fleet.vault import upsert_variable
 from fleet.webhooks import create_webhook, receive, render_message, rotate_token, update_webhook
@@ -151,8 +151,8 @@ class FleetTest(unittest.TestCase):
         self.assertNotIn("ghp_test_value_should_not_leak", blob)
         self.assertIn("github_token", data["secret_names"])
         self.assertIn("tokens", [item["key"] for item in data["unavailable"]])
-        answer = compose_answer(data, "all", "What is token consumption?")
-        self.assertIn("not measured", answer.lower())
+        tokens = next(item for item in data["unavailable"] if item["key"] == "tokens")
+        self.assertIn("token usage", tokens["reason"].lower())
 
     def test_create_skill_and_agent_from_the_console(self):
         create_skill(self.fleet, "watch-logs", "---\nname: watch-logs\ndescription: Watch the catalog.\n---\n\n# Watch\n")

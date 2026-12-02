@@ -33,7 +33,7 @@ UNAVAILABLE = [
     {
         "key": "sessions",
         "title": "Agent sessions",
-        "reason": "Autonomous tool sessions are not stored. Oversight messages on this screen are.",
+        "reason": "A chat session is stored. JOPS does not store a separate autonomous tool session.",
     },
     {
         "key": "runtime",
@@ -312,40 +312,6 @@ def add_message(fleet: Fleet, scope: str, role: str, body: str) -> dict:
         )
         row = conn.execute("SELECT * FROM console_messages WHERE id=?", (cur.lastrowid,)).fetchone()
     return dict(row)
-
-
-def compose_answer(snap: dict, scope: str, question: str) -> str:
-    """Answer from stored records. This does not invent metrics the database does not have."""
-    products = snap["products"] if scope in ("", "all") else [p for p in snap["products"] if p["id"] == scope]
-    product_ids = {p["id"] for p in products}
-    issues = [row for row in snap["issues"] if row["app_id"] in product_ids]
-    agents = [row for row in snap["agents"] if row["app_id"] in product_ids]
-    open_rows = [row for row in issues if row["stage"] != "closed"]
-    resolved = [row for row in issues if row["stage"] == "closed"]
-    working = [row for row in agents if row["status"] == "working"]
-    label = "the portfolio" if scope in ("", "all") else products[0]["name"] if products else scope
-    q = question.lower()
-    lines = [f"Here is what JOPS has stored for {label}."]
-    if any(word in q for word in ("token", "cost", "spend")):
-        lines.append("Token use and cost are not measured. JOPS does not record model usage, so there is no figure to give.")
-    lines.append(f"{len(products)} product{'s' if len(products) != 1 else ''}, {len(agents)} agent{'s' if len(agents) != 1 else ''}.")
-    if open_rows:
-        lines.append(f"{len(open_rows)} open issue{'s' if len(open_rows) != 1 else ''}.")
-        for row in open_rows[:6]:
-            who = row.get("email") or "no customer email on the issue"
-            lines.append(f"- #{row.get('github_number') or row['id']} {row['title']} ({row['stage']}, {who}).")
-    else:
-        lines.append("No open issues.")
-    if resolved:
-        lines.append(f"{len(resolved)} closed issue{'s' if len(resolved) != 1 else ''}.")
-    if working:
-        lines.append("Agents with an issue in progress: " + ", ".join(row["name"] for row in working) + ".")
-    else:
-        lines.append("No agent is marked working. JOPS only marks the coder working while one of its issues is in progress or in pull request.")
-    if "customer" in q:
-        customers = sorted({row["email"] for row in issues if row.get("email")})
-        lines.append("Customer emails on issues: " + (", ".join(customers) if customers else "none."))
-    return "\n".join(lines)
 
 
 def _product(app: dict, agents: list[dict], issues: list[dict]) -> dict:

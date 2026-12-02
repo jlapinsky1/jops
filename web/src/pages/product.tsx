@@ -1,9 +1,8 @@
 import { Link, useParams } from 'react-router-dom'
 import type { Snapshot } from '../api'
 import { activity, inScope, stageLabel, unavailable } from '../model'
-import { Oversight } from './home'
 
-export function ProductPage({ snap, reload }: { snap: Snapshot; reload: () => void }) {
+export function ProductPage({ snap }: { snap: Snapshot }) {
   const { id = '' } = useParams()
   const product = snap.products.find(item => item.id === id)
   if (!product) return <p className="empty">That product is not registered.</p>
@@ -61,7 +60,6 @@ export function ProductPage({ snap, reload }: { snap: Snapshot; reload: () => vo
             </div>
           ))}
         </article>
-        <Oversight snap={snap} scope={product.id} onSent={reload} />
         <article className="card span-2">
           <div className="card-head"><h2>Catalog</h2><span>{product.suite_command}</span></div>
           <table>

@@ -103,15 +103,13 @@ A turn appends the user message, then calls the model with the whole transcript 
 
 The Artifacts pane on that page is empty. Nothing writes an artifact yet.
 
-Oversight, on the portfolio page, is a separate chat. It answers from stored counts. It does not call the model and it does not run tools.
-
 ## Mission Control
 
 The UI source is `web/`. The service serves the built files from `web/dist`. Navigation:
 
 | Page | Path | What it shows |
 | --- | --- | --- |
-| Overview | `/` | The apps, and an oversight chat that answers from stored counts. |
+| Overview | `/` | The registered apps, open issues, and recent activity. |
 | Incidents | `/incidents` | Issues, stage mail, QA output, and deploy records. |
 | Agents | `/agents` | Create an agent and edit its instructions, skills, and tools. |
 | Sessions | `/sessions` | Pick any agent and continue one transcript. Display messages are user, assistant, thinking, and tool. |

@@ -25,8 +25,8 @@ export function App() {
     <BrowserRouter>
       <Shell snap={snap} scope={scope} setScope={setScope}>
         <Routes>
-          <Route path="/" element={<Home snap={snap} reload={reload} />} />
-          <Route path="/products/:id" element={<ProductPage snap={snap} reload={reload} />} />
+          <Route path="/" element={<Home snap={snap} />} />
+          <Route path="/products/:id" element={<ProductPage snap={snap} />} />
           <Route path="/agents" element={<AgentsPage snap={snap} scope={scope} reload={reload} />} />
           <Route path="/skills" element={<SkillsPage snap={snap} reload={reload} />} />
           <Route path="/tools" element={<ToolsPage snap={snap} />} />

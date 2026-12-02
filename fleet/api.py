@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
+import secrets
 from pathlib import Path
 
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, JSONResponse
-from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 
 from fleet.console import (
     add_message, compose_answer, create_agent, create_chat_session, create_skill,
@@ -17,12 +18,17 @@ from fleet.skill_runner import run_skill_script
 from fleet.vault import delete_variable, upsert_variable
 from fleet.webhooks import body_limit, create_webhook, delete_webhook, receive, rotate_token, update_webhook
 from fleet.core import Fleet
+from fleet.google_auth import (
+    SESSION_COOKIE, STATE_COOKIE, authorization_url, exchange_code, google_certs,
+    google_configured, issue_session, login_page, read_session, redirect_uri,
+    safe_next, verify_id_token, allowed_emails,
+)
 
 INTAKE_HEADER = "authorization"
 
 
 def create_app(fleet: Fleet) -> FastAPI:
-    app = FastAPI(title="JOPS")
+    app = FastAPI(title="JOPS", docs_url=None, redoc_url=None, openapi_url=None)
 
     def authorized(request: Request) -> bool:
         expected = fleet.get_secret("intake_token")
@@ -101,10 +107,58 @@ def create_app(fleet: Fleet) -> FastAPI:
             return JSONResponse({"error": str(exc)}, status_code=403)
 
     def console_allowed(request: Request) -> bool:
-        expected = fleet.get_secret("intake_token")
-        if not expected:
-            return True
-        return request.headers.get(INTAKE_HEADER, "") == f"Bearer {expected}"
+        return read_session(fleet, request.cookies.get(SESSION_COOKIE)) is not None
+
+    def cookie_flags(request: Request) -> dict:
+        public = os.environ.get("JOPS_PUBLIC_URL", "")
+        return {
+            "httponly": True,
+            "samesite": "lax",
+            "secure": request.url.scheme == "https" or public.startswith("https://"),
+            "path": "/",
+        }
+
+    @app.get("/login")
+    def login(error: str = ""):
+        code = error if error in {"config", "denied", "expired", "state"} else ""
+        return HTMLResponse(login_page(code))
+
+    @app.get("/auth/google")
+    def google_start(request: Request):
+        if not google_configured():
+            return RedirectResponse("/login?error=config", status_code=302)
+        state = secrets.token_urlsafe(32)
+        target = redirect_uri(str(request.base_url))
+        response = RedirectResponse(authorization_url(target, state), status_code=302)
+        response.set_cookie(STATE_COOKIE, state, max_age=600, **cookie_flags(request))
+        return response
+
+    @app.get("/auth/google/callback")
+    def google_callback(request: Request, code: str = "", state: str = ""):
+        sent = request.cookies.get(STATE_COOKIE) or ""
+        if not state or not sent or len(state) != len(sent) or not secrets.compare_digest(state, sent):
+            return RedirectResponse("/login?error=state", status_code=302)
+        if not google_configured():
+            return RedirectResponse("/login?error=config", status_code=302)
+        try:
+            identity = exchange_code(code, redirect_uri(str(request.base_url)))
+            email = verify_id_token(
+                identity, google_certs(), os.environ["JOPS_GOOGLE_CLIENT_ID"], allowed_emails(),
+            )
+        except Exception:
+            response = RedirectResponse("/login?error=denied", status_code=302)
+            response.delete_cookie(STATE_COOKIE, path="/")
+            return response
+        response = RedirectResponse(safe_next("/"), status_code=302)
+        response.set_cookie(SESSION_COOKIE, issue_session(fleet, email), max_age=7 * 24 * 60 * 60, **cookie_flags(request))
+        response.delete_cookie(STATE_COOKIE, path="/")
+        return response
+
+    @app.get("/auth/logout")
+    def logout():
+        response = RedirectResponse("/login", status_code=302)
+        response.delete_cookie(SESSION_COOKIE, path="/")
+        return response
 
     @app.get("/api/console")
     def console_snapshot(request: Request):
@@ -280,22 +334,23 @@ def create_app(fleet: Fleet) -> FastAPI:
 
     dist = Path(__file__).resolve().parents[1] / "web" / "dist"
     if (dist / "index.html").exists():
-        assets = dist / "assets"
-        if assets.exists():
-            app.mount("/assets", StaticFiles(directory=assets), name="assets")
+        def ui_or_login(request: Request, file: Path):
+            if not console_allowed(request):
+                return RedirectResponse("/login", status_code=302)
+            return FileResponse(file)
 
         @app.get("/")
-        def mission_control():
-            return FileResponse(dist / "index.html")
+        def mission_control(request: Request):
+            return ui_or_login(request, dist / "index.html")
 
         @app.get("/{full_path:path}")
-        def mission_control_page(full_path: str):
+        def mission_control_page(full_path: str, request: Request):
             if full_path == "health" or full_path.startswith("api/"):
                 return JSONResponse({"error": "not found"}, status_code=404)
             candidate = (dist / full_path).resolve()
             if candidate.is_file() and dist.resolve() in candidate.parents:
-                return FileResponse(candidate)
-            return FileResponse(dist / "index.html")
+                return ui_or_login(request, candidate)
+            return ui_or_login(request, dist / "index.html")
 
     return app
 

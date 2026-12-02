@@ -1,5 +1,6 @@
 """Core guarantees: secrets stay out of the shell, customers only see their issues, deploy waits for QA."""
 
+import base64
 import json
 import os
 import subprocess
@@ -506,10 +507,52 @@ class FleetTest(unittest.TestCase):
         loaded = self.fleet.execute_tool("skill_database_read", {}, agent)
         self.assertIn("references/work-items.md", loaded["output"])
 
+    def test_google_sign_in_accepts_only_the_allowed_account(self):
+        import time
+
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import padding, rsa
+        from fleet.google_auth import accept_claims, issue_session, read_session, safe_next, verify_id_token
+
+        self.assertEqual(accept_claims({
+            "iss": "https://accounts.google.com",
+            "aud": "client",
+            "exp": int(time.time()) + 60,
+            "email": "Jlapinsky1@gmail.com",
+            "email_verified": True,
+        }, "client", {"jlapinsky1@gmail.com"}), "jlapinsky1@gmail.com")
+        with self.assertRaises(ValueError):
+            accept_claims({
+                "iss": "https://accounts.google.com", "aud": "client", "exp": int(time.time()) + 60,
+                "email": "other@gmail.com", "email_verified": True,
+            }, "client", {"jlapinsky1@gmail.com"})
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        header = _b64(json.dumps({"alg": "RS256", "kid": "test"}).encode())
+        body = _b64(json.dumps({
+            "iss": "https://accounts.google.com", "aud": "client", "exp": int(time.time()) + 60,
+            "email": "jlapinsky1@gmail.com", "email_verified": True,
+        }).encode())
+        signing = f"{header}.{body}".encode()
+        signature = key.sign(signing, padding.PKCS1v15(), hashes.SHA256())
+        token = signing.decode() + "." + _b64(signature)
+        numbers = key.public_key().public_numbers()
+        jwks = {"keys": [{"kid": "test", "n": _b64(numbers.n.to_bytes((numbers.n.bit_length() + 7) // 8, "big")), "e": _b64(numbers.e.to_bytes((numbers.e.bit_length() + 7) // 8, "big"))}]}
+        self.assertEqual(verify_id_token(token, jwks, "client", {"jlapinsky1@gmail.com"}), "jlapinsky1@gmail.com")
+        session = issue_session(self.fleet, "jlapinsky1@gmail.com")
+        self.assertEqual(read_session(self.fleet, session), "jlapinsky1@gmail.com")
+        flipped = session[:-1] + ("A" if session[-1] != "A" else "B")
+        self.assertIsNone(read_session(self.fleet, flipped))
+        self.assertEqual(safe_next("https://evil.example"), "/")
+        self.assertEqual(safe_next("/sessions"), "/sessions")
+
     def test_direct_deploy_is_refused_without_a_passing_qa_run(self):
         issue = self.fleet.report_issue("rivet", "x", "y", business_id="b", user_id="u")
         refused = self.fleet.deploy("rivet", issue["id"])
         self.assertFalse(refused["ok"])
+
+
+def _b64(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
 
 
 if __name__ == "__main__":

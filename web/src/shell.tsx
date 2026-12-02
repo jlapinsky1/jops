@@ -107,7 +107,7 @@ export function Shell({
           <div className="top-meta">
             <span>{new Date().toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</span>
             <span className={`pill ${open ? 'attention' : ''}`}>{open ? `${open} open` : 'No open issues'}</span>
-            <div className="user-chip"><div className="avatar">You</div></div>
+            <a className="user-chip" href="/auth/logout">Sign out</a>
           </div>
         </header>
         <div className="content">

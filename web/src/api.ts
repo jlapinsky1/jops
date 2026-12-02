@@ -110,6 +110,10 @@ export type Snapshot = {
 
 export async function loadSnapshot(): Promise<Snapshot> {
   const response = await fetch('/api/console')
+  if (response.status === 401) {
+    window.location.assign('/login')
+    throw new Error('Sign in required.')
+  }
   if (!response.ok) throw new Error('Mission Control could not read JOPS.')
   return response.json()
 }

@@ -128,6 +128,8 @@ The UI source is `web/`. The service serves the built files from `web/dist`. Nav
 
 The host injects `JOPS_BOOTSTRAP_KEY`. Every other secret is Fernet-encrypted in the `secrets` table. The process environment is never updated with a stored value.
 
+Mission Control, its JavaScript, and `/api/console` require a Google sign-in. The OAuth client is `JOPS_GOOGLE_CLIENT_ID` and `JOPS_GOOGLE_CLIENT_SECRET`. The session is an HttpOnly cookie holding a Fernet token of the verified email. The account must be `jlapinsky1@gmail.com`, unless `JOPS_GOOGLE_ALLOWED_EMAILS` names a different list. Webhooks still use their own token. The intake routes still use `intake_token`. Neither of those opens the UI.
+
 Settings variables are `UPPER_SNAKE` names. They are injected into skill scripts and into QA. Bash and the model do not receive them.
 
 Platform tokens stay lowercase: `intake_token`, `github_token`, `netlify_token`, `render_token`, `deploy_key`. A tool reads its own token inside that tool. They are not injected into a skill or a suite.

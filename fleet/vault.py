@@ -19,6 +19,8 @@ KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 INJECT_DENY = frozenset({
     "JOPS_BOOTSTRAP_KEY",
     "JOPS_INTAKE_TOKEN",
+    "JOPS_GOOGLE_CLIENT_ID",
+    "JOPS_GOOGLE_CLIENT_SECRET",
     "ENV_VAR_ENCRYPTION_KEY",
 })
 PLATFORM_SECRET_NAMES = frozenset({

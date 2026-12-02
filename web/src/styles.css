@@ -264,8 +264,16 @@ tr.clickable:hover td { background: rgba(139, 92, 246, 0.06); }
 }
 .tabs { display: flex; gap: 6px; margin-bottom: 8px; }
 .tabs span { padding: 6px 10px; border-radius: 10px 10px 0 0; background: rgba(139, 92, 246, 0.16); font-size: 12px; }
-.alarm { border-color: rgba(251, 113, 133, 0.7); background: rgba(251, 113, 133, 0.08); margin-bottom: 14px; }
-.alarm.ok { border-color: rgba(52, 211, 153, 0.45); background: rgba(52, 211, 153, 0.06); }
+.alarm-bar {
+  display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; padding: 10px 14px;
+  border-radius: 14px; border: 1px solid rgba(251, 113, 133, 0.7); background: rgba(251, 113, 133, 0.08);
+}
+.alarm-bar.ok { border-color: rgba(52, 211, 153, 0.45); background: rgba(52, 211, 153, 0.06); }
+.alarm-bar-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; font-size: 13px; }
+.alarm-bar-head span { color: var(--faint); font-size: 12px; }
+.alarm-row { display: flex; align-items: baseline; gap: 10px; min-width: 0; font-size: 13px; }
+.alarm-row b { flex: 0 0 auto; }
+.alarm-row .detail { color: var(--faint); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .notice {
   border: 1px dashed rgba(167, 139, 250, 0.4); border-radius: 14px; padding: 12px; color: var(--muted); font-size: 13px;
 }

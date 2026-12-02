@@ -6,7 +6,9 @@ A 401 is a failed check. The home page reads these rows. The token value is neve
 from __future__ import annotations
 
 import json
+import re
 import urllib.error
+import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -14,6 +16,7 @@ from datetime import datetime, timedelta, timezone
 from fleet.vault import platform_secret
 
 FRESH_MINUTES = 5
+_SITE_ID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
 
 def record(fleet, name: str, title: str, status: str, detail: str) -> None:
@@ -52,6 +55,16 @@ def refresh(fleet, *, force: bool = False) -> list[dict]:
             for item in pool.map(_run, jobs):
                 record(fleet, item["name"], item["title"], item["status"], item["detail"])
     return listed(fleet)
+
+
+def netlify_site_keys(site: str) -> list[str]:
+    """Keys the Netlify API accepts. A project name is not one of them."""
+    site = (site or "").strip()
+    if not site:
+        return []
+    if "." in site or _SITE_ID.match(site):
+        return [site]
+    return [f"{site}.netlify.app", site]
 
 
 def classify_http(status: int) -> str:
@@ -137,13 +150,24 @@ def _netlify(fleet, app: dict) -> tuple[str, str]:
         return "missing", "NETLIFY_TOKEN is not stored. JOPS cannot read the function logs."
     if not site:
         return "missing", "The catalog has no deploy site, so the Netlify logs have nowhere to be read."
-    status, _body = _request(f"https://api.netlify.com/api/v1/sites/{site}", {"Authorization": f"Bearer {token}"})
-    kind = classify_http(status)
-    if kind == "ok":
-        return kind, f"Netlify accepted the token for {site}."
-    if kind == "rejected":
-        return kind, f"Netlify rejected NETLIFY_TOKEN (HTTP {status}). The function logs are not being read."
-    return kind, f"Netlify could not be reached (HTTP {status}). The function logs were not read."
+    last = 0
+    for key in netlify_site_keys(site):
+        status, _body = _request(
+            f"https://api.netlify.com/api/v1/sites/{urllib.parse.quote(key)}",
+            {"Authorization": f"Bearer {token}"},
+        )
+        last = status
+        kind = classify_http(status)
+        if kind == "ok":
+            return kind, f"Netlify accepted the token for {key}."
+        if kind == "rejected":
+            return kind, f"Netlify rejected NETLIFY_TOKEN (HTTP {status}). The function logs are not being read."
+        if status != 404:
+            return kind, f"Netlify could not be reached (HTTP {status}). The function logs were not read."
+    return "rejected", (
+        f"Netlify has no site for {site}. The API accepts the project id or {site}.netlify.app, "
+        f"and that lookup returned HTTP {last}."
+    )
 
 
 def _render(fleet, app: dict) -> tuple[str, str]:

@@ -122,30 +122,39 @@ def _looks_like_error(line: str) -> bool:
 
 
 def _netlify(token: str, site: str) -> tuple[str, str | None, str | None]:
-    status, body = _get(f"https://api.netlify.com/api/v1/sites/{urllib.parse.quote(site)}/logs?source=functions", token)
-    if status in (401, 403):
-        return "", f"Netlify rejected NETLIFY_TOKEN (HTTP {status}). The function logs were not read.", "rejected"
-    if status == 200:
-        return body, None, None
-    deploy_status, deploys = _get(
-        f"https://api.netlify.com/api/v1/sites/{urllib.parse.quote(site)}/deploys?per_page=1",
-        token,
-    )
-    if deploy_status == 200:
-        try:
-            rows = json.loads(deploys)
-            deploy_id = rows[0]["id"] if rows else None
-        except (json.JSONDecodeError, KeyError, IndexError, TypeError):
-            deploy_id = None
-        if deploy_id:
-            log_status, log_body = _get(f"https://api.netlify.com/api/v1/deploys/{deploy_id}/log", token)
-            if log_status in (401, 403):
-                return "", f"Netlify rejected NETLIFY_TOKEN (HTTP {log_status}). The function logs were not read.", "rejected"
-            if log_status == 200:
-                return log_body, f"Function log endpoint returned {status}. Showing the latest deploy log.", None
-    if status in (401, 403):
-        return "", f"Netlify rejected NETLIFY_TOKEN (HTTP {status}). The function logs were not read.", "rejected"
-    return "", f"Netlify logs returned {status}. The function logs were not read.", "unreachable"
+    from fleet.credentials import netlify_site_keys
+    last = 404
+    for key in netlify_site_keys(site):
+        status, body = _get(f"https://api.netlify.com/api/v1/sites/{urllib.parse.quote(key)}/logs?source=functions", token)
+        last = status
+        if status in (401, 403):
+            return "", f"Netlify rejected NETLIFY_TOKEN (HTTP {status}). The function logs were not read.", "rejected"
+        if status == 200:
+            return body, None, None
+        deploy_status, deploys = _get(
+            f"https://api.netlify.com/api/v1/sites/{urllib.parse.quote(key)}/deploys?per_page=1",
+            token,
+        )
+        if deploy_status in (401, 403):
+            return "", f"Netlify rejected NETLIFY_TOKEN (HTTP {deploy_status}). The function logs were not read.", "rejected"
+        if deploy_status == 404:
+            continue
+        last = status
+        if deploy_status == 200:
+            try:
+                rows = json.loads(deploys)
+                deploy_id = rows[0]["id"] if rows else None
+            except (json.JSONDecodeError, KeyError, IndexError, TypeError):
+                deploy_id = None
+            if deploy_id:
+                log_status, log_body = _get(f"https://api.netlify.com/api/v1/deploys/{deploy_id}/log", token)
+                if log_status in (401, 403):
+                    return "", f"Netlify rejected NETLIFY_TOKEN (HTTP {log_status}). The function logs were not read.", "rejected"
+                if log_status == 200:
+                    return log_body, f"Function log endpoint returned {status}. Showing the latest deploy log.", None
+    if last == 404:
+        return "", f"Netlify has no site for {site}. The function logs were not read.", "rejected"
+    return "", f"Netlify logs returned {last}. The function logs were not read.", "unreachable"
 
 
 def _render(token: str, service: str) -> tuple[str, str | None, str | None]:

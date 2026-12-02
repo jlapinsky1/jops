@@ -15,6 +15,7 @@ import re
 import sqlite3
 import subprocess
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -758,10 +759,12 @@ class Fleet:
         status = "recorded"
         if target == "netlify":
             token = platform_secret(self, "netlify_token")
-            site = app.get("deploy_site")
+            from fleet.credentials import netlify_site_keys
+            keys = netlify_site_keys(app.get("deploy_site") or "")
+            site = keys[0] if keys else ""
             if token and site:
                 status = _post_json(
-                    f"https://api.netlify.com/api/v1/sites/{site}/builds",
+                    f"https://api.netlify.com/api/v1/sites/{urllib.parse.quote(site)}/builds",
                     {"Authorization": f"Bearer {token}"},
                 )
         elif target == "render":

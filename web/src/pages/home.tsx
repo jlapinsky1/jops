@@ -21,20 +21,19 @@ export function Home({ snap }: { snap: Snapshot }) {
           <p className="lede">What JOPS has stored across every registered product.</p>
         </div>
       </div>
-      <article className={`card ${faults.length ? 'alarm' : 'alarm ok'}`}>
-        <div className="card-head">
-          <h2>{faults.length ? 'Monitoring is not armed' : 'Monitoring credentials accepted'}</h2>
+      <div className={`alarm-bar ${faults.length ? '' : 'ok'}`}>
+        <div className="alarm-bar-head">
+          <b>{faults.length ? 'Monitoring is not armed' : 'Monitoring credentials accepted'}</b>
           <span>{credentials.length ? `${credentials.length - faults.length} of ${credentials.length} accepted` : 'Not checked yet'}</span>
         </div>
-        {credentials.length === 0 && <p className="empty">Open this page again after the credential check runs. A missing or rejected token is listed here.</p>}
-        {credentials.map(item => (
-          <div key={item.name} className="list-item">
+        {faults.map(item => (
+          <div key={item.name} className="alarm-row">
             <b>{item.title}</b>
-            <span className={`pill ${item.status === 'ok' ? '' : 'red'}`}>{item.status === 'ok' ? 'Accepted' : item.status}</span>
-            <span>{item.detail}</span>
+            <span className="pill red">{item.status}</span>
+            <span className="detail">{item.detail}</span>
           </div>
         ))}
-      </article>
+      </div>
       <div className="grid kpis">
         <Kpi label="Products" value={snap.counts.products} note="Registered apps" />
         <Kpi label="Agents" value={snap.counts.agents} note={`${working} working · ${idle} idle`} />

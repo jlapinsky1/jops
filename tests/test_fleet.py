@@ -650,6 +650,27 @@ class FleetTest(unittest.TestCase):
         self.assertFalse(refused["ok"])
         self.assertIn("skill-creator", refused["output"])
 
+    def test_netlify_project_name_is_looked_up_as_a_domain(self):
+        from fleet import credentials
+        self.fleet.put_secret("NETLIFY_TOKEN", "nfp_test")
+        calls = []
+
+        def fake(url, headers):
+            calls.append(url)
+            if url.endswith("/myrivet.netlify.app"):
+                return 200, ""
+            return 404, ""
+
+        original = credentials._request
+        credentials._request = fake
+        try:
+            status, detail = credentials._netlify(self.fleet, {"deploy_site": "myrivet"})
+        finally:
+            credentials._request = original
+        self.assertEqual(status, "ok")
+        self.assertIn("myrivet.netlify.app", detail)
+        self.assertTrue(calls[0].endswith("/myrivet.netlify.app"))
+
     def test_direct_deploy_is_refused_without_a_passing_qa_run(self):
         issue = self.fleet.report_issue("rivet", "x", "y", business_id="b", user_id="u")
         refused = self.fleet.deploy("rivet", issue["id"])

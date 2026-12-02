@@ -27,7 +27,7 @@ SESSION_COOKIE = "jops_session"
 STATE_COOKIE = "jops_oauth_state"
 SESSION_SECONDS = 7 * 24 * 60 * 60
 # The operator account. JOPS_GOOGLE_ALLOWED_EMAILS replaces this list when set.
-DEFAULT_ALLOWED = ("jlapinsky1@gmail.com",)
+DEFAULT_ALLOWED = ("jonathanlapinsky1@gmail.com",)
 GOOGLE_AUTH = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN = "https://oauth2.googleapis.com/token"
 GOOGLE_CERTS = "https://www.googleapis.com/oauth2/v3/certs"
@@ -184,7 +184,7 @@ def login_page(error: str, account: str = "") -> str:
     notice = {
         "config": "Google sign-in is not configured on this server yet.",
         "denied": "That Google account cannot open JOPS.",
-        "account": f"Google signed in as {shown}. Only jlapinsky1@gmail.com can open JOPS.",
+        "account": f"Google signed in as {shown}. Only {html.escape(', '.join(sorted(allowed_emails())))} can open JOPS.",
         "expired": "That Google sign-in expired. Try again.",
         "state": "Sign-in did not complete. Try again.",
         "invalid_client": "Google rejected the client secret.",

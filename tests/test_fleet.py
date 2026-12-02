@@ -518,28 +518,28 @@ class FleetTest(unittest.TestCase):
             "iss": "https://accounts.google.com",
             "aud": "client",
             "exp": int(time.time()) + 60,
-            "email": "Jlapinsky1@gmail.com",
+            "email": "Jonathanlapinsky1@gmail.com",
             "email_verified": True,
-        }, "client", {"jlapinsky1@gmail.com"}), "jlapinsky1@gmail.com")
+        }, "client", {"jonathanlapinsky1@gmail.com"}), "jonathanlapinsky1@gmail.com")
         with self.assertRaises(ValueError):
             accept_claims({
                 "iss": "https://accounts.google.com", "aud": "client", "exp": int(time.time()) + 60,
                 "email": "other@gmail.com", "email_verified": True,
-            }, "client", {"jlapinsky1@gmail.com"})
+            }, "client", {"jonathanlapinsky1@gmail.com"})
         key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         header = _b64(json.dumps({"alg": "RS256", "kid": "test"}).encode())
         body = _b64(json.dumps({
             "iss": "https://accounts.google.com", "aud": "client", "exp": int(time.time()) + 60,
-            "email": "jlapinsky1@gmail.com", "email_verified": True,
+            "email": "jonathanlapinsky1@gmail.com", "email_verified": True,
         }).encode())
         signing = f"{header}.{body}".encode()
         signature = key.sign(signing, padding.PKCS1v15(), hashes.SHA256())
         token = signing.decode() + "." + _b64(signature)
         numbers = key.public_key().public_numbers()
         jwks = {"keys": [{"kid": "test", "n": _b64(numbers.n.to_bytes((numbers.n.bit_length() + 7) // 8, "big")), "e": _b64(numbers.e.to_bytes((numbers.e.bit_length() + 7) // 8, "big"))}]}
-        self.assertEqual(verify_id_token(token, jwks, "client", {"jlapinsky1@gmail.com"}), "jlapinsky1@gmail.com")
-        session = issue_session(self.fleet, "jlapinsky1@gmail.com")
-        self.assertEqual(read_session(self.fleet, session), "jlapinsky1@gmail.com")
+        self.assertEqual(verify_id_token(token, jwks, "client", {"jonathanlapinsky1@gmail.com"}), "jonathanlapinsky1@gmail.com")
+        session = issue_session(self.fleet, "jonathanlapinsky1@gmail.com")
+        self.assertEqual(read_session(self.fleet, session), "jonathanlapinsky1@gmail.com")
         flipped = session[:-1] + ("A" if session[-1] != "A" else "B")
         self.assertIsNone(read_session(self.fleet, flipped))
         self.assertEqual(safe_next("https://evil.example"), "/")

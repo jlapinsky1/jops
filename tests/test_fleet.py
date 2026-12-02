@@ -427,8 +427,36 @@ class FleetTest(unittest.TestCase):
         agent = self.fleet.get_agent("rivet-coder")
         breakdown = self.fleet.execute_tool("logs", {}, agent)
         self.assertIn("quote_page", json.dumps(breakdown["steps"]))
-        self.assertTrue(any("netlify_token" in note for note in breakdown["notes"]))
-        self.assertTrue(any("render_service" in note for note in breakdown["notes"]))
+        self.assertFalse(breakdown["ok"])
+        self.assertTrue(any("NETLIFY_TOKEN" in note for note in breakdown["notes"]))
+        self.assertTrue(any("RENDER_SERVICE" in note for note in breakdown["notes"]))
+        from fleet import logs as logs_mod
+        from fleet.credentials import classify_http, record
+        self.assertEqual(classify_http(401), "rejected")
+        self.fleet.put_secret("NETLIFY_TOKEN", "expired-token")
+        self.fleet.put_secret("RENDER_TOKEN", "expired-token")
+        self.fleet.put_secret("RENDER_SERVICE", "srv_expired")
+        original = logs_mod._get
+        logs_mod._get = lambda url, token: (401, "no")
+        try:
+            refused = logs_mod.breakdown(self.fleet, "rivet")
+        finally:
+            logs_mod._get = original
+        self.assertFalse(refused["ok"])
+        self.assertIn("rejected", refused["output"])
+        self.assertEqual(refused["steps"][0]["ok"], 0)
+        record(self.fleet, "github:rivet", "Rivet GitHub", "rejected", "GitHub rejected GITHUB_TOKEN (HTTP 401).")
+        self.assertEqual(snapshot(self.fleet)["products"][0]["health"], "attention")
+        from fleet.vault import platform_secret, user_variables
+        self.fleet.put_secret("GITHUB_TOKEN", "ghp_upper")
+        self.fleet.put_secret("NETLIFY_TOKEN", "nfp_upper")
+        self.fleet.put_secret("RENDER_TOKEN", "rnd_upper")
+        self.fleet.put_secret("RENDER_SERVICE", "srv_upper")
+        self.assertEqual(platform_secret(self.fleet, "github_token"), "ghp_upper")
+        self.assertEqual(platform_secret(self.fleet, "render_service"), "srv_upper")
+        granted = user_variables(self.fleet)
+        for name in ("GITHUB_TOKEN", "NETLIFY_TOKEN", "RENDER_TOKEN", "RENDER_SERVICE"):
+            self.assertNotIn(name, granted)
 
         created = self.fleet.execute_tool("github_issue", {"action": "create", "title": "Deposit stayed quoted", "body": "card succeeded"}, agent)
         self.assertTrue(created["ok"])

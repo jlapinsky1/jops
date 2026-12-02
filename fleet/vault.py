@@ -28,8 +28,22 @@ PLATFORM_SECRET_NAMES = frozenset({
     "github_token",
     "netlify_token",
     "render_token",
+    "render_service",
     "deploy_key",
+    "GITHUB_TOKEN",
+    "NETLIFY_TOKEN",
+    "RENDER_TOKEN",
+    "RENDER_SERVICE",
 })
+
+
+def platform_secret(fleet: Fleet, name: str) -> str | None:
+    """A platform credential. Settings stores the uppercase name. Older rows use lowercase."""
+    for candidate in (name.upper(), name):
+        value = fleet.get_secret(candidate)
+        if value:
+            return value
+    return None
 
 
 def upsert_variable(fleet: Fleet, key: str, value: str) -> dict:

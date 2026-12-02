@@ -132,7 +132,9 @@ Mission Control, its JavaScript, and `/api/console` require a Google sign-in. Th
 
 Settings variables are `UPPER_SNAKE` names. They are injected into skill scripts and into QA. Bash and the model do not receive them.
 
-Platform tokens stay lowercase: `intake_token`, `github_token`, `netlify_token`, `render_token`, `deploy_key`. A tool reads its own token inside that tool. They are not injected into a skill or a suite.
+Platform credentials are saved in Settings under `GITHUB_TOKEN`, `NETLIFY_TOKEN`, `RENDER_TOKEN`, and `RENDER_SERVICE`. A tool also accepts the older lowercase name. They are not injected into a skill or a suite. `intake_token` and `deploy_key` stay lowercase and are not Settings variables.
+
+The home page checks those credentials. A missing token, an HTTP 401 or 403, or a refused intake post is stored and shown there. A log read that is refused does not come back as an empty success.
 
 `JOPS_BOOTSTRAP_KEY` and `JOPS_INTAKE_TOKEN` cannot be saved as variables. Snapshots return names only.
 

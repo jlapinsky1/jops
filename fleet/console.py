@@ -86,9 +86,17 @@ def snapshot(fleet: Fleet) -> dict:
         ]
         secret_names = sorted(row["name"] for row in conn.execute("SELECT name FROM secrets"))
     open_issues = [row for row in issues if row["stage"] != "closed"]
+    products = [_product(app, agents, issues) for app in apps]
+    credentials = _credentials(fleet)
+    for product in products:
+        if any(
+            row["status"] != "ok" and (row["name"] == "intake" or row["name"].endswith(":" + product["id"]))
+            for row in credentials
+        ):
+            product["health"] = "attention"
     return {
         "stages": list(STAGES),
-        "products": [_product(app, agents, issues) for app in apps],
+        "products": products,
         "agents": [_agent(agent, issues) for agent in agents],
         "skills": skills,
         "issues": issues,
@@ -111,6 +119,7 @@ def snapshot(fleet: Fleet) -> dict:
             "resolved": sum(1 for row in issues if row["stage"] == "closed"),
             "skills": len(skills),
         },
+        "credentials": credentials,
         "unavailable": UNAVAILABLE,
         "tools": tool_catalog(),
         "tool_choices": list(tool_names()),
@@ -386,6 +395,21 @@ def _product(app: dict, agents: list[dict], issues: list[dict]) -> dict:
         "resolved": sum(1 for row in own_issues if row["stage"] == "closed"),
         "agents": sum(1 for row in agents if row.get("app_id") == app_id),
     }
+
+
+def _credentials(fleet: Fleet) -> list[dict]:
+    from fleet.credentials import listed
+    rows = listed(fleet)
+    return [
+        {
+            "name": row["name"],
+            "title": row["title"],
+            "status": row["status"],
+            "detail": row["detail"],
+            "checked_at": row["checked_at"],
+        }
+        for row in rows
+    ]
 
 
 def _agent(agent: dict, issues: list[dict]) -> dict:

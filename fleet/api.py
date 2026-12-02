@@ -50,7 +50,11 @@ def create_app(fleet: Fleet) -> FastAPI:
     @app.post("/alerts/log")
     async def alerts_log(request: Request):
         if not authorized(request):
+            from fleet.credentials import note_intake
+            note_intake(fleet, "rejected", "A post to /alerts/log was refused. The bearer token does not match JOPS_INTAKE_TOKEN.")
             return JSONResponse({"error": "unauthorized"}, status_code=401)
+        from fleet.credentials import note_intake
+        note_intake(fleet, "ok", "The last catalog post was accepted.")
         result = fleet.ingest_log(await request.json())
         if result.get("opened"):
             try:
@@ -173,6 +177,8 @@ def create_app(fleet: Fleet) -> FastAPI:
     def console_snapshot(request: Request):
         if not console_allowed(request):
             return JSONResponse({"error": "unauthorized"}, status_code=401)
+        from fleet.credentials import refresh
+        refresh(fleet)
         return snapshot(fleet)
 
     @app.post("/api/console/skills")
@@ -214,6 +220,9 @@ def create_app(fleet: Fleet) -> FastAPI:
             saved = upsert_variable(fleet, (body.get("key") or "").strip(), body.get("value") or "")
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
+        if saved["key"] in {"ANTHROPIC_API_KEY", "SUPABASE_DB_URL", "GITHUB_TOKEN", "NETLIFY_TOKEN", "RENDER_TOKEN", "RENDER_SERVICE"}:
+            from fleet.credentials import refresh
+            refresh(fleet, force=True)
         return {"key": saved["key"], "conflict_warning": saved["conflict_warning"]}
 
     @app.delete("/api/console/variables/{key}")

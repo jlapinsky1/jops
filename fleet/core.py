@@ -229,6 +229,13 @@ class Fleet:
                   target TEXT NOT NULL,
                   status TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS credential_checks (
+                  name TEXT PRIMARY KEY,
+                  title TEXT NOT NULL,
+                  status TEXT NOT NULL,
+                  detail TEXT NOT NULL,
+                  checked_at TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS console_messages (
                   id INTEGER PRIMARY KEY AUTOINCREMENT,
                   scope TEXT NOT NULL,
@@ -365,7 +372,8 @@ class Fleet:
     def _github_for_app(self, app: dict):
         if self._github_override is not None:
             return self._github_override
-        token = self.get_secret(app.get("github_token_secret") or "github_token")
+        from fleet.vault import platform_secret
+        token = self.get_secret(app.get("github_token_secret") or "") or platform_secret(self, "github_token")
         if token:
             return LiveGitHub(token)
         return self._memory_github
@@ -744,11 +752,12 @@ class Fleet:
     def deploy(self, app_id: str, issue_id: int) -> dict:
         if not self.latest_qa_passed(app_id, issue_id):
             return {"ok": False, "output": "Deploy blocked until QA passes for this issue."}
+        from fleet.vault import platform_secret
         app = self.get_app(app_id)
         target = app.get("deploy_target") or "none"
         status = "recorded"
         if target == "netlify":
-            token = self.get_secret("netlify_token")
+            token = platform_secret(self, "netlify_token")
             site = app.get("deploy_site")
             if token and site:
                 status = _post_json(
@@ -756,7 +765,7 @@ class Fleet:
                     {"Authorization": f"Bearer {token}"},
                 )
         elif target == "render":
-            token = self.get_secret("render_token")
+            token = platform_secret(self, "render_token")
             service = app.get("deploy_service")
             if token and service:
                 status = _post_json(
@@ -782,7 +791,8 @@ class Fleet:
         branch = f"jops/issue-{issue['github_number'] or issue_id}"
         base = app.get("default_branch") or "main"
         if workspace:
-            cut = cut_issue_branch(workspace, branch, base, self.get_secret("github_token"))
+            from fleet.vault import platform_secret
+            cut = cut_issue_branch(workspace, branch, base, platform_secret(self, "github_token"))
             if not cut["ok"]:
                 self.comment_issue(issue_id, "Could not cut a branch from the remote. No edit was started.\n\n" + cut["output"][-500:])
                 return {"issue_id": issue_id, "deployed": False, "qa": {"passed": False, "output": cut["output"]}}
@@ -958,7 +968,8 @@ def sync_production_checkout(fleet: Fleet, app_id: str, checkouts: Path) -> dict
         return {"aligned": False, "reason": "no git remote"}
     checkouts.mkdir(parents=True, exist_ok=True)
     dest = checkouts / app_id
-    token = fleet.get_secret("github_token")
+    from fleet.vault import platform_secret
+    token = platform_secret(fleet, "github_token")
     if not (dest / ".git").exists():
         if dest.exists():
             return {"aligned": False, "reason": "checkout path exists and is not a git repo"}

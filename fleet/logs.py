@@ -19,30 +19,56 @@ def breakdown(fleet, app_id: str, workflow: str | None = None, step: str | None 
         if (not workflow or item.get("workflow") == workflow) and (not step or item.get("step") == step)
     ]
     notes: list[str] = []
+    blocked = False
     text = ""
-    netlify = fleet.get_secret("netlify_token")
+    from fleet.vault import platform_secret
+    netlify = platform_secret(fleet, "netlify_token")
     site = app.get("deploy_site")
     if not site:
         notes.append("Netlify logs need deploy_site on the app.")
+        blocked = True
     elif not netlify:
-        notes.append("Netlify logs need netlify_token.")
+        notes.append("Netlify rejected the read: NETLIFY_TOKEN is not stored.")
+        _remember(fleet, app["id"], "netlify", "missing", notes[-1])
+        blocked = True
     else:
-        chunk, note = _netlify(netlify, site)
+        chunk, note, failed = _netlify(netlify, site)
         text += "\n" + chunk
         if note:
             notes.append(note)
-    render_token = fleet.get_secret("render_token")
-    service = app.get("render_service") or fleet.get_secret("render_service")
+        if failed:
+            _remember(fleet, app["id"], "netlify", failed, note or "Netlify refused the token.")
+            blocked = True
+    render_token = platform_secret(fleet, "render_token")
+    service = app.get("render_service") or platform_secret(fleet, "render_service")
     if not service:
-        notes.append("Render logs need render_service, the Render service id.")
+        notes.append("Render logs were not read: RENDER_SERVICE is not stored.")
+        _remember(fleet, app["id"], "render", "missing", notes[-1])
+        blocked = True
     elif not render_token:
-        notes.append("Render logs need render_token.")
+        notes.append("Render logs were not read: RENDER_TOKEN is not stored.")
+        _remember(fleet, app["id"], "render", "missing", notes[-1])
+        blocked = True
     else:
-        chunk, note = _render(render_token, service)
+        chunk, note, failed = _render(render_token, service)
         text += "\n" + chunk
         if note:
             notes.append(note)
-    return {"steps": steps_from_text(steps, text), "notes": notes}
+        if failed:
+            _remember(fleet, app["id"], "render", failed, note or "Render refused the token.")
+            blocked = True
+    return {
+        "ok": not blocked,
+        "output": " ".join(notes),
+        "steps": steps_from_text(steps, text),
+        "notes": notes,
+    }
+
+
+def _remember(fleet, app_id: str, source: str, status: str, detail: str) -> None:
+    from fleet.credentials import record
+    title = "Netlify logs" if source == "netlify" else "Render logs"
+    record(fleet, f"{source}:{app_id}", title, status, detail)
 
 
 def steps_from_text(steps: list, text: str) -> list[dict]:
@@ -95,10 +121,12 @@ def _looks_like_error(line: str) -> bool:
     return any(word in lowered for word in ("error", "traceback", "exception", "failed"))
 
 
-def _netlify(token: str, site: str) -> tuple[str, str | None]:
+def _netlify(token: str, site: str) -> tuple[str, str | None, str | None]:
     status, body = _get(f"https://api.netlify.com/api/v1/sites/{urllib.parse.quote(site)}/logs?source=functions", token)
+    if status in (401, 403):
+        return "", f"Netlify rejected NETLIFY_TOKEN (HTTP {status}). The function logs were not read.", "rejected"
     if status == 200:
-        return body, None
+        return body, None, None
     deploy_status, deploys = _get(
         f"https://api.netlify.com/api/v1/sites/{urllib.parse.quote(site)}/deploys?per_page=1",
         token,
@@ -111,30 +139,36 @@ def _netlify(token: str, site: str) -> tuple[str, str | None]:
             deploy_id = None
         if deploy_id:
             log_status, log_body = _get(f"https://api.netlify.com/api/v1/deploys/{deploy_id}/log", token)
+            if log_status in (401, 403):
+                return "", f"Netlify rejected NETLIFY_TOKEN (HTTP {log_status}). The function logs were not read.", "rejected"
             if log_status == 200:
-                return log_body, f"Function log endpoint returned {status}. Showing the latest deploy log."
-    return "", f"Netlify logs returned {status}."
+                return log_body, f"Function log endpoint returned {status}. Showing the latest deploy log.", None
+    if status in (401, 403):
+        return "", f"Netlify rejected NETLIFY_TOKEN (HTTP {status}). The function logs were not read.", "rejected"
+    return "", f"Netlify logs returned {status}. The function logs were not read.", "unreachable"
 
 
-def _render(token: str, service: str) -> tuple[str, str | None]:
+def _render(token: str, service: str) -> tuple[str, str | None, str | None]:
     query = urllib.parse.urlencode({"resource": service, "limit": 200, "direction": "backward"})
     status, body = _get(f"https://api.render.com/v1/logs?{query}", token)
+    if status in (401, 403):
+        return "", f"Render rejected RENDER_TOKEN (HTTP {status}). Render logs were not read.", "rejected"
     if status != 200:
-        return "", f"Render logs returned {status}."
+        return "", f"Render logs returned {status}. Render logs were not read.", "unreachable"
     try:
         payload = json.loads(body)
     except json.JSONDecodeError:
-        return body, None
+        return body, None, None
     rows = payload.get("logs") if isinstance(payload, dict) else payload
     if not isinstance(rows, list):
-        return body, None
+        return body, None, None
     lines = []
     for row in rows:
         if isinstance(row, dict):
             lines.append(str(row.get("message") or row.get("text") or ""))
         else:
             lines.append(str(row))
-    return "\n".join(lines), None
+    return "\n".join(lines), None, None
 
 
 def _get(url: str, token: str) -> tuple[int, str]:

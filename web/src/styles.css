@@ -264,6 +264,8 @@ tr.clickable:hover td { background: rgba(139, 92, 246, 0.06); }
 }
 .tabs { display: flex; gap: 6px; margin-bottom: 8px; }
 .tabs span { padding: 6px 10px; border-radius: 10px 10px 0 0; background: rgba(139, 92, 246, 0.16); font-size: 12px; }
+.alarm { border-color: rgba(251, 113, 133, 0.7); background: rgba(251, 113, 133, 0.08); margin-bottom: 14px; }
+.alarm.ok { border-color: rgba(52, 211, 153, 0.45); background: rgba(52, 211, 153, 0.06); }
 .notice {
   border: 1px dashed rgba(167, 139, 250, 0.4); border-radius: 14px; padding: 12px; color: var(--muted); font-size: 13px;
 }

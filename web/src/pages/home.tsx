@@ -6,6 +6,8 @@ export function Home({ snap }: { snap: Snapshot }) {
   const working = snap.agents.filter(agent => agent.status === 'working').length
   const idle = snap.agents.length - working
   const tokens = unavailable(snap, 'tokens')
+  const credentials = snap.credentials || []
+  const faults = credentials.filter(item => item.status !== 'ok')
   const events = activity(snap, 'all').slice(0, 8)
   const open = snap.issues.filter(issue => issue.stage !== 'closed')
   const resolved = snap.issues.filter(issue => issue.stage === 'closed')
@@ -19,6 +21,20 @@ export function Home({ snap }: { snap: Snapshot }) {
           <p className="lede">What JOPS has stored across every registered product.</p>
         </div>
       </div>
+      <article className={`card ${faults.length ? 'alarm' : 'alarm ok'}`}>
+        <div className="card-head">
+          <h2>{faults.length ? 'Monitoring is not armed' : 'Monitoring credentials accepted'}</h2>
+          <span>{credentials.length ? `${credentials.length - faults.length} of ${credentials.length} accepted` : 'Not checked yet'}</span>
+        </div>
+        {credentials.length === 0 && <p className="empty">Open this page again after the credential check runs. A missing or rejected token is listed here.</p>}
+        {credentials.map(item => (
+          <div key={item.name} className="list-item">
+            <b>{item.title}</b>
+            <span className={`pill ${item.status === 'ok' ? '' : 'red'}`}>{item.status === 'ok' ? 'Accepted' : item.status}</span>
+            <span>{item.detail}</span>
+          </div>
+        ))}
+      </article>
       <div className="grid kpis">
         <Kpi label="Products" value={snap.counts.products} note="Registered apps" />
         <Kpi label="Agents" value={snap.counts.agents} note={`${working} working · ${idle} idle`} />

@@ -92,6 +92,13 @@ export type WebhookDelivery = {
 export type ToolParameter = { name: string; type: string; required: boolean; description: string }
 export type ToolSpec = { name: string; description: string; parameters: ToolParameter[] }
 export type Unavailable = { key: string; title: string; reason: string }
+export type CredentialCheck = {
+  name: string
+  title: string
+  status: 'ok' | 'missing' | 'rejected' | 'unreachable'
+  detail: string
+  checked_at: string
+}
 
 export type Snapshot = {
   stages: string[]
@@ -109,6 +116,7 @@ export type Snapshot = {
   secret_names: string[]
   variables: string[]
   counts: { products: number; agents: number; open_issues: number; resolved: number; skills: number }
+  credentials: CredentialCheck[]
   unavailable: Unavailable[]
   tools: ToolSpec[]
   tool_choices: string[]

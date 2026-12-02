@@ -9,13 +9,19 @@
   "suite_command": "npx playwright test e2e/workflows.spec.js",
   "suite_cwd": ".",
   "steps": [
-    {"workflow": "intake", "step": "work_item_created", "owner": "process-handyman-booking", "failure": "The form errors or the job never shows up."},
-    {"workflow": "estimate", "step": "price_produced", "owner": "re-estimate-job", "failure": "The estimate errors and no price is produced."},
-    {"workflow": "quote_email", "step": "email_accepted", "owner": "send-work-item-quote", "failure": "The estimate email never arrives."},
-    {"workflow": "quote_page", "step": "page_rendered", "owner": "get-work-item-quote", "failure": "The quote link spins or is blank."},
-    {"workflow": "deposit", "step": "job_approved", "owner": "accept-work-item-quote", "failure": "The card succeeds and the job stays Quoted."},
+    {"workflow": "request", "step": "booking_stored", "owner": "create-booking", "failure": "The form errors and the request is not stored."},
+    {"workflow": "request", "step": "customer_confirmed", "owner": "create-booking", "failure": "The customer does not get the request-received email."},
+    {"workflow": "request", "step": "contractor_alerted", "owner": "create-booking", "failure": "The contractor does not get the new-request email."},
+    {"workflow": "intake", "step": "work_item_created", "owner": "process-handyman-booking", "failure": "The request is stored and the job never shows up in Rivet. It should land as Needs Review."},
+    {"workflow": "estimate", "step": "research_finished", "owner": "process-enrichment-queue", "failure": "AI research does not finish, so there is no brief for how to do the job."},
+    {"workflow": "estimate", "step": "materials_priced", "owner": "process-enrichment-queue", "failure": "Material pricing does not finish, so the bill of materials is empty."},
+    {"workflow": "estimate", "step": "price_produced", "owner": "re-estimate-job", "failure": "The estimate errors and the contractor never gets a price."},
+    {"workflow": "review", "step": "notes_saved", "owner": "work-detail", "failure": "The contractor saves notes and the job does not update."},
+    {"workflow": "quote_email", "step": "email_accepted", "owner": "send-work-item-quote", "failure": "The customer does not receive the quote email, or the job does not move to Quoted."},
+    {"workflow": "quote_page", "step": "page_rendered", "owner": "get-work-item-quote", "failure": "The quote link spins or is blank. It should offer Accept Estimate, or Accept & Pay Deposit when a deposit is required."},
+    {"workflow": "approval", "step": "accepted", "owner": "accept-work-item-quote", "failure": "No deposit is required, the customer accepts, and the job stays Quoted."},
+    {"workflow": "deposit", "step": "deposit_paid", "owner": "stripe-connect-webhook", "failure": "The card succeeds and the job stays Quoted."},
     {"workflow": "remaining_invoice", "step": "balance_emailed", "owner": "request-work-item-payment", "failure": "The invoice email does not send, or the amount is the full quote after a deposit."},
-    {"workflow": "final_payment", "step": "billing_paid", "owner": "stripe-connect-webhook", "failure": "The customer paid and the job stays unpaid."},
-    {"workflow": "monthly_reconcile", "step": "run_finished", "owner": "stripe-monthly-reconcile", "failure": "The monthly run throws, or a shortfall month sends nothing."}
+    {"workflow": "final_payment", "step": "billing_paid", "owner": "stripe-connect-webhook", "failure": "The customer paid the balance and the job stays unpaid."}
   ]
 }

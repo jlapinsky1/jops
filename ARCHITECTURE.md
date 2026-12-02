@@ -8,17 +8,18 @@ This document is how that system is built, so it can be extended. A product cata
 
 ```
 session message  ─┐
-webhook event    ─┼─► one agent ─► model loop ─► only that agent's tools
-task (an issue)  ─┘         │
-                            └─ skill text is part of the agent's instructions
+webhook event    ─┼─► one agent ─► build_turn ─► model ─► dispatch
+task (an issue)  ─┘
 ```
+
+The coding rule for this loop is [AGENTS.md](AGENTS.md). A session, a webhook, and a task share it.
 
 One turn:
 
-1. Resolve the agent. A session has one. A webhook names one. A task uses the app's coder agent.
-2. Load that agent's instructions and the SKILL.md of every skill it carries.
-3. Call the model with only the tools checked on that agent.
-4. Run each tool call inside JOPS. The model does not receive a shell of its own.
+1. Resolve the agent. A session has one. A webhook names one. A task uses the agent recorded on the app.
+2. `build_turn` sets the system prompt to the agent instructions plus an `## Available Skills` list. Each line is `skill_{name}` and that skill's frontmatter description.
+3. The request also carries `skill_resource` when the agent has any skill, and the engine tools checked on the agent.
+4. `dispatch` runs the call. A `skill_{name}` call returns that `SKILL.md` and the file list. `skill_resource` lists a file, reads one path, or executes a script. Any other name is an engine tool.
 5. Store the reply. Vault values are replaced with `[redacted]` before they are saved.
 
 The model is `claude-sonnet-4-5`, at most eight tool rounds. The key is the Settings variable `ANTHROPIC_API_KEY` (the older name `anthropic_api_key` still works). With no key, the session stays open and the reply tells the operator to store one. Tests skip the model and pass scripted tool calls instead.
@@ -27,30 +28,32 @@ The model is `claude-sonnet-4-5`, at most eight tool rounds. The key is the Sett
 
 An agent belongs to one app. The record is `id`, `app_id`, `instructions`, `skills`, and `tools`.
 
-Creating an agent in Mission Control picks the app, writes the instructions, and checks skills and tools. The model never sees a tool that was not checked. An agent with no tools gets no `tools` field on the request, so it can only answer in text.
+Creating an agent in Mission Control picks the app, writes the instructions, and checks skills and engine tools. The model receives an engine tool when it is checked on that agent. `skill_{name}` tools and `skill_resource` are added from the skills list. An agent with no skills and no tools gets no `tools` field, so it can only answer in text.
 
 Two agents are seeded for the first app:
 
-- A QA agent, skills `qa`, tools `qa` and `bash`. It runs the suite and does not deploy.
-- A coder agent, skills `code` and `deploy`, tools `bash`, `file_editor`, `qa`, `deploy`, and `github_issue`.
+- A QA agent, skills `qa` and `database-read`, tools `qa`, `bash`, `logs`, and `execute_sql`. It runs the suite, reads logs and the database, and does not deploy.
+- A coder agent, skills `code`, `deploy`, and `database-read`, tools `bash`, `file_editor`, `qa`, `deploy`, `github_issue`, `logs`, and `execute_sql`.
 
-Code lives in `fleet/console.py` (`create_agent`) and `fleet/core.py` (`run_agent`, `_model_loop`). The Agents page is `web/src/pages/work.tsx`.
+Code lives in `fleet/console.py` (`create_agent`), `fleet/loop.py` (`build_turn`, `dispatch`), and `fleet/core.py` (`run_agent`, `continue_transcript`). The Agents page is `web/src/pages/work.tsx`.
 
 ## Skills
 
-A skill is a procedure, stored as SKILL.md. Frontmatter requires `name` and `description`. `name` is lowercase letters, digits, and single hyphens, and it must match the name the skill is stored under. An optional `secrets:` list names credentials the procedure expects. That list is documentation. It does not gate which variables the script receives.
+A skill is a procedure plus the files the procedure asks for. Frontmatter requires `name` and `description`. `name` is lowercase letters, digits, and single hyphens, and it must match the name the skill is stored under. The description is the catalog line in the system prompt. An optional `secrets:` list names credentials the procedure expects. That list is documentation. The script receives every Settings variable.
 
-An optional `scripts/main.py` is the only code that receives Settings variables. The Skills page can run it. The model cannot. There is no `use_skill` tool. When an agent carries a skill, the markdown is concatenated into the system prompt. The script stays on the shelf until someone runs it from the page, or a future tool is allowed to call it.
+Calling `skill_{name}` returns the `SKILL.md` body and the list of other files. `references/*.md` (the resource notes), `assets/`, and `examples/` come back from `skill_resource` with `action=resource`. `action=execute` runs a script under `scripts/`. The Skills page can run `scripts/main.py` the same way.
 
-The script runs in a short-lived process. The parent starts from a scrubbed environment. The child is given every Settings variable and reads the names it needs. The run times out after 30 seconds. Output is capped and redacted.
+The script runs in a short-lived process. The parent starts from a scrubbed environment. The child is given every Settings variable and reads the names it needs. The run times out after 30 seconds. Output is capped and redacted. Bash and the model request do not receive those variables.
 
-Seeded skills are `alert`, `qa`, `code`, `deploy`, and `skill-creator`. `skill-creator` is the procedure for adding another skill in this shape.
+Seeded skills are `alert`, `qa`, `code`, `deploy`, `skill-creator`, and `database-read`. `skill-creator` is the procedure for adding another skill in this shape. `database-read` tells the agent when a failed step should be checked with `execute_sql`, and `references/work-items.md` names the columns to compare.
 
-Code lives in `fleet/skill_md.py`, `fleet/skill_runner.py`, and `skills/`.
+Code lives in `fleet/loop.py`, `fleet/skill_md.py`, `fleet/skill_runner.py`, and `skills/`.
 
 ## Tools
 
-A tool is a capability the model can call. JOPS has five, fixed in code:
+A tool is one registered object: a name, a description, its parameters, and the function that runs it. `fleet/tools.py` is that registry. The Tools page, the checkboxes on an agent, and the schemas sent to the model all read it. Adding a tool is one `register()` call.
+
+The model receives an engine tool when it is checked on that agent. `skill_resource` is separate: the loop adds it when the agent has skills, and it is not a row in this registry.
 
 | Tool | What the agent can do | What it cannot see |
 | --- | --- | --- |
@@ -58,17 +61,23 @@ A tool is a capability the model can call. JOPS has five, fixed in code:
 | `file_editor` | View, create, or edit a file inside the workspace. | Anything outside that directory. |
 | `qa` | The app's regression command. | Platform tokens. It does receive every Settings variable, because a suite may need them. Output is redacted before it is stored. |
 | `deploy` | A Netlify build or a Render deploy, after QA has passed for that issue. | The platform token stays inside this function. Deploy refuses when the latest QA run for the issue did not pass. |
-| `github_issue` | Open a pull request. | The GitHub token stays inside this function. |
+| `github_issue` | List, create, comment, close, or code an issue, or open a pull request. `work` checks out `jops/issue-{number}` and runs the coder. | The GitHub token stays inside this function. A stored `github_token` is the client. Tests pass an in-memory client. |
+| `logs` | Netlify and Render log lines counted per catalog step: ok, failed, and the last error. | `netlify_token`, `render_token`, and `render_service` stay inside this function. A missing token or service id is reported on that source. |
+| `execute_sql` | One read-only query. PostgreSQL is opened read-only. Writes and a second statement are refused. | `SUPABASE_DB_URL` stays in Settings. The model passes the SQL only. |
 
-`execute_tool` in `fleet/core.py` is the switch. The JSON schemas sent to the model are written next to it in `_model_loop`. The names the form offers are `AGENT_TOOLS` in `fleet/console.py`.
+`Fleet.execute_tool` calls `dispatch`. A skill tool or `skill_resource` is handled there. Every other name is this registry.
 
-There is no Tools page. On the Agents screen the five names are checkboxes. AI QRT registers each tool as its own object, with a description and a parameter schema, and lists them from `GET /api/tools`. JOPS does not. Adding a sixth tool means editing the tuple, the schema list, and `execute_tool`. A Tools page would be a view over a registry that does not exist yet.
+## Checkout
+
+The files an agent reads and edits are a clone JOPS keeps under `data/checkouts/<app>`. On startup `sync_production_checkout` clones `git_remote` and, while that clone is on the default branch, resets it to `origin/<default branch>`. That remote tip is the branch production deploys. A developer working tree is never attached.
+
+`run_coder` fetches that remote and cuts `jops/issue-{number}` from `origin/<default branch>`. An existing fix branch is checked out as it is. The GitHub token, when one is stored, is passed only as a one-shot git header. It is not written into the remote URL. `bash` still refuses commits and pushes on `main`, `master`, `develop`, `development`, `release`, and `releases`.
 
 ## Tasks
 
 A task is work the system does without a person in the session.
 
-The path that exists is an issue. `POST /alerts/log` with `outcome=failed` on a known catalog step, or `POST /issues/report`, opens an issue and calls `run_coder`. The coder comments, checks out `jops/issue-{number}`, runs QA, and stops if QA fails. On a pass it opens a pull request, deploys, and closes the issue. Stages are `opened`, `in_progress`, `pull_request`, `deployed`, `closed`.
+The path that exists is an issue. `POST /alerts/log` with `outcome=failed` on a known catalog step, or `POST /issues/report`, opens an issue and calls `run_coder`. The coder comments, cuts `jops/issue-{number}` from `origin/<default branch>`, runs QA, and stops if QA fails. On a pass it opens a pull request, deploys, and closes the issue. Stages are `opened`, `in_progress`, `pull_request`, `deployed`, `closed`. The steps it can recognize are the app's catalog. The suite command and the checkout are fields on that app.
 
 The Tasks page is not that list. It shows each app's suite command and says it is not scheduled. JOPS does not store a calendar, a queue, or a task record separate from issues. AI QRT has a scheduled-task tool the agent can create and run. JOPS does not.
 
@@ -80,7 +89,7 @@ A webhook lets an outside system start a session. New Relic, Slack, or any other
 
 Creating one asks for a name, an agent, and a message template. It is saved disabled, so it cannot fire before the message is written. The token is returned once and stored as a SHA-256 hash. Rotate replaces it. The path is `/api/hooks/{id}`. The sender passes the token as `X-Webhook-Token` or `?token=`.
 
-The template can use `{{ payload }}`, `{{ payload.a.b }}`, `{{ payload.items[0].id }}`, and `{{ webhook.name }}`. A blank template sends the event JSON. An accepted event opens a session titled with the webhook name and posts the rendered message to that agent. The same redaction used everywhere else runs before the message is stored.
+The template can use `{{ payload }}`, `{{ payload.a.b }}`, `{{ payload.items[0].id }}`, and `{{ webhook.name }}`. A blank template sends the event JSON. An accepted event opens a session titled with the webhook name and posts the rendered message to that agent. That message is a normal turn: `build_turn`, then the model, then `dispatch`. The receiver does not pick a procedure from the sender. The same redaction used everywhere else runs before the message is stored.
 
 A bad token is refused. A disabled webhook is refused. The body must be a JSON object of at most 64 KB.
 
@@ -88,11 +97,32 @@ Code lives in `fleet/webhooks.py`. The page is Webhooks in Mission Control.
 
 ## Sessions
 
-A session is the place an agent is spoken to. The row stores the agent and a title. Messages are stored at scope `chat:{id}`. The first message renames "New session" to its first line. Changing the agent changes who answers the next turn. It does not rewrite earlier messages.
+A session is one transcript with one agent. The row stores the agent, the title, and the standard messages: user text, assistant text, thinking, tool calls, and tool results. The screen renders those as display messages. The first message renames "New session" to its first line. Changing the agent changes who answers the next turn. It does not rewrite earlier messages.
+
+A turn appends the user message, then calls the model with the whole transcript and the tools from `build_turn`. While the stop reason is tool use, the assistant tool call and a user `tool_result` are appended and the model is called again, up to eight rounds. The next thing the person types is another turn on that same transcript. A failed model call closes any open tool call with an error result so the following message is still a valid turn.
 
 The Artifacts pane on that page is empty. Nothing writes an artifact yet.
 
 Oversight, on the portfolio page, is a separate chat. It answers from stored counts. It does not call the model and it does not run tools.
+
+## Mission Control
+
+The UI source is `web/`. The service serves the built files from `web/dist`. Navigation:
+
+| Page | Path | What it shows |
+| --- | --- | --- |
+| Overview | `/` | The apps, and an oversight chat that answers from stored counts. |
+| Incidents | `/incidents` | Issues, stage mail, QA output, and deploy records. |
+| Agents | `/agents` | Create an agent and edit its instructions, skills, and tools. |
+| Sessions | `/sessions` | Pick any agent and continue one transcript. Display messages are user, assistant, thinking, and tool. |
+| Tasks | `/tasks` | Each app's suite command. It is not a task queue. |
+| Skills | `/skills` | Create a skill from a blank form, or open a seeded one. |
+| Tools | `/tools` | Every `register()` row and which agents have it. |
+| Watched steps | `/catalog` | The catalog steps for the selected app. |
+| Webhooks | `/webhooks` | Create, rotate, and delete a webhook, and read its deliveries. |
+| Monitoring | `/monitoring` | Log and suite status that the snapshot already stores. |
+| Usage & Costs | `/usage` | Token and cost figures. They are labeled when they are not measured. |
+| Settings | `/settings` | Variable names. Values are write-only. |
 
 ## Credentials
 
@@ -108,9 +138,8 @@ Platform tokens stay lowercase: `intake_token`, `github_token`, `netlify_token`,
 
 | To extend | Edit |
 | --- | --- |
-| A new tool | `AGENT_TOOLS`, the schema in `_model_loop`, and `execute_tool`. Then it can be checked on an agent. |
-| A tool the agent can see as a catalog | A registry with name, description, and schema, plus a Tools page. That does not exist yet. |
-| A new skill | Skills page, or `skills/{name}/SKILL.md` so the next startup seeds it. |
-| A skill the model can run | A tool that calls `run_skill_script`. The model cannot do that today. |
-| A scheduled task | A task store and a runner. The Tasks page would read it. Today it only shows the suite command. |
-| Another app | A catalog JSON, agents for that app, and a way for the app to open an issue. The loop above does not change. |
+| A new tool | One `register()` call in `fleet/tools.py`. It shows on the Tools page and can be checked on an agent. |
+| A new skill | `SKILL.md` with a description, plus `references/` or `scripts/` when the procedure needs them. The agent opens them with `skill_{name}` and `skill_resource`. |
+| A longer note | A file under `references/`. The model reads it with `skill_resource` `action=resource`. |
+| A scheduled task | A task store and a runner that calls the same turn. The Tasks page would read it. Today it only shows the suite command. |
+| Another app | A catalog JSON and agents for that app. Startup clones `git_remote` into `data/checkouts/<app>`. The loop in [AGENTS.md](AGENTS.md) stays the same. |

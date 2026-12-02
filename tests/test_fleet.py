@@ -1,17 +1,22 @@
 """Core guarantees: secrets stay out of the shell, customers only see their issues, deploy waits for QA."""
 
+import json
 import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
-from fleet.core import Fleet, check_git_command, seed_rivet
+from fleet.console import compose_answer, create_agent, create_chat_session, create_skill, post_session_message, set_session_agent, snapshot
+from fleet.core import Fleet, MemoryGitHub, LiveGitHub, check_git_command, seed_rivet
+from fleet.vault import upsert_variable
+from fleet.webhooks import create_webhook, receive, render_message, rotate_token, update_webhook
 
 
 class FleetTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.fleet = Fleet(Path(self.tmp.name) / "jops.sqlite", "test-bootstrap-key")
+        self.fleet = Fleet(Path(self.tmp.name) / "jops.sqlite", "test-bootstrap-key", github=MemoryGitHub())
         root = Path(__file__).resolve().parents[1]
         seed_rivet(self.fleet, root / "fleet" / "catalogs" / "rivet.json", root / "skills", checkout=self.tmp.name)
         self.fleet.put_secret("github_token", "ghp_test_value_should_not_leak")
@@ -134,6 +139,372 @@ class FleetTest(unittest.TestCase):
             {"name": "bash", "input": {"command": "cat fix.txt", "cwd": str(workspace)}},
         ])
         self.assertEqual(result["calls"][1]["result"]["output"].strip(), "done")
+
+    def test_console_snapshot_uses_records_and_hides_secrets(self):
+        data = snapshot(self.fleet)
+        self.assertEqual(data["counts"]["products"], 1)
+        self.assertEqual(data["counts"]["agents"], 2)
+        self.assertEqual(data["products"][0]["name"], "Rivet")
+        self.assertEqual(data["products"][0]["health"], "healthy")
+        blob = json.dumps(data)
+        self.assertNotIn("ghp_test_value_should_not_leak", blob)
+        self.assertIn("github_token", data["secret_names"])
+        self.assertIn("tokens", [item["key"] for item in data["unavailable"]])
+        answer = compose_answer(data, "all", "What is token consumption?")
+        self.assertIn("not measured", answer.lower())
+
+    def test_create_skill_and_agent_from_the_console(self):
+        create_skill(self.fleet, "watch-logs", "---\nname: watch-logs\ndescription: Watch the catalog.\n---\n\n# Watch\n")
+        with self.assertRaises(ValueError):
+            create_skill(self.fleet, "watch-logs", "again")
+        with self.assertRaises(ValueError):
+            create_skill(self.fleet, "Bad Name", "nope")
+        created = create_agent(self.fleet, {
+            "id": "rivet-watch",
+            "app_id": "rivet",
+            "instructions": "Watch Rivet.",
+            "skills": ["watch-logs", "alert"],
+            "tools": ["bash"],
+        })
+        self.assertEqual(created["skills"], ["watch-logs", "alert"])
+        with self.assertRaises(ValueError):
+            create_agent(self.fleet, {"id": "rivet-watch", "app_id": "rivet", "skills": [], "tools": []})
+        with self.assertRaises(ValueError):
+            create_agent(self.fleet, {"id": "rivet-other", "app_id": "rivet", "skills": ["missing"], "tools": []})
+        with self.assertRaises(ValueError):
+            create_agent(self.fleet, {"id": "rivet-other", "app_id": "missing", "skills": [], "tools": []})
+        names = [agent["id"] for agent in snapshot(self.fleet)["agents"]]
+        self.assertIn("rivet-watch", names)
+
+    def test_skill_script_receives_only_its_declared_secret(self):
+        import os
+        from fleet.skill_runner import run_skill_script
+
+        previous_boot = os.environ.get("JOPS_BOOTSTRAP_KEY")
+        previous_git = os.environ.get("GIT_TOKEN")
+        os.environ["JOPS_BOOTSTRAP_KEY"] = "bootstrap-should-not-appear"
+        os.environ["GIT_TOKEN"] = "parent-should-not-appear"
+        try:
+            create_skill(
+                self.fleet,
+                "git-reader",
+                "---\nname: git-reader\ndescription: Read a repository.\nsecrets:\n  - GIT_TOKEN\n---\n\n# Git reader\n",
+                secrets={"GIT_TOKEN": "ghp_skill_secret"},
+                script=(
+                    "import os\n"
+                    "print('git', 'present' if os.environ.get('GIT_TOKEN') == 'ghp_skill_secret' else 'missing')\n"
+                    "print('boot', os.environ.get('JOPS_BOOTSTRAP_KEY', 'absent'))\n"
+                    "print('other', 'present' if os.environ.get('OTHER_SECRET') == 'not-for-this-skill' else 'missing')\n"
+                    "print('render', os.environ.get('render_token', 'absent'))\n"
+                ),
+            )
+            self.fleet.put_secret("OTHER_SECRET", "not-for-this-skill")
+            self.fleet.put_secret("render_token", "rnd_should_not_leak")
+            result = run_skill_script(self.fleet, "git-reader")
+        finally:
+            if previous_boot is None:
+                os.environ.pop("JOPS_BOOTSTRAP_KEY", None)
+            else:
+                os.environ["JOPS_BOOTSTRAP_KEY"] = previous_boot
+            if previous_git is None:
+                os.environ.pop("GIT_TOKEN", None)
+            else:
+                os.environ["GIT_TOKEN"] = previous_git
+        self.assertTrue(result["ok"], result["output"])
+        self.assertIn("git present", result["output"])
+        self.assertNotIn("ghp_skill_secret", result["output"])
+        self.assertIn("boot absent", result["output"])
+        self.assertIn("other present", result["output"])
+        self.assertIn("render absent", result["output"])
+        self.assertNotIn("ghp_skill_secret", json.dumps(snapshot(self.fleet)))
+        with self.assertRaises(ValueError):
+            create_skill(
+                self.fleet,
+                "too-much",
+                "---\nname: too-much\ndescription: Tries to take the bootstrap key.\nsecrets:\n  - JOPS_BOOTSTRAP_KEY\n---\n\n# No\n",
+            )
+
+    def test_qa_receives_every_saved_variable(self):
+        import os
+        from fleet.vault import upsert_variable
+
+        self.fleet.put_secret("render_token", "rnd_should_not_leak")
+        saved = upsert_variable(self.fleet, "STRIPE_SECRET_KEY", "sk_test_should_not_leak")
+        upsert_variable(self.fleet, "RESEND_API_KEY", "re_should_not_leak")
+        self.assertFalse(saved["conflict_warning"])
+        self.assertNotIn("STRIPE_SECRET_KEY", os.environ)
+        app = self.fleet.get_app("rivet")
+        app["suite_command"] = (
+            "python3 -c 'import os; "
+            "print(os.environ.get(\"STRIPE_SECRET_KEY\", \"absent\")); "
+            "print(\"resend\", \"present\" if os.environ.get(\"RESEND_API_KEY\") == \"re_should_not_leak\" else \"missing\"); "
+            "print(\"render\", os.environ.get(\"render_token\", \"absent\"))'"
+        )
+        app["suite_cwd"] = self.tmp.name
+        app.pop("qa_secrets", None)
+        self.fleet.save_app(app)
+        result = self.fleet.run_qa("rivet")
+        self.assertTrue(result["passed"], result["output"])
+        self.assertIn("[redacted]", result["output"])
+        self.assertIn("resend present", result["output"])
+        self.assertNotIn("sk_test_should_not_leak", result["output"])
+        self.assertNotIn("re_should_not_leak", result["output"])
+        self.assertIn("render absent", result["output"])
+        self.assertNotIn("sk_test_should_not_leak", json.dumps(snapshot(self.fleet)))
+        with self.assertRaises(ValueError):
+            upsert_variable(self.fleet, "stripe_secret_key", "nope")
+
+    def test_a_chat_keeps_the_transcript_across_turns(self):
+        created = create_chat_session(self.fleet, "rivet-coder")
+        post_session_message(self.fleet, created["id"], "The code word is apple.")
+        post_session_message(self.fleet, created["id"], "What was the code word?")
+        session = next(row for row in snapshot(self.fleet)["sessions"] if row["id"] == created["id"])
+        shown = session["display_messages"]
+        self.assertEqual([item["type"] for item in shown], ["user", "assistant", "user", "assistant"])
+        self.assertIn("apple", shown[0]["text"])
+        self.assertIn("What was the code word?", shown[2]["text"])
+
+    def test_a_tool_round_stays_on_the_transcript(self):
+        from fleet.turn import apply_model_turn, display_messages, messages_for_model
+
+        transcript = [{"id": "u1", "role": "user", "content": "edit the note"}]
+
+        def execute(name, tool_input):
+            self.assertEqual(name, "file_editor")
+            return {"ok": True, "output": "done"}
+
+        transcript, again = apply_model_turn(
+            transcript,
+            [{"type": "tool_use", "id": "tool-1", "name": "file_editor", "input": {"path": "fix.txt"}}],
+            "tool_use",
+            execute,
+        )
+        self.assertTrue(again)
+        sent = messages_for_model(transcript)
+        self.assertEqual(sent[1]["content"][0]["type"], "tool_use")
+        self.assertEqual(sent[2]["content"][0]["type"], "tool_result")
+        self.assertIn("done", sent[2]["content"][0]["content"])
+        transcript, again = apply_model_turn(
+            transcript,
+            [{"type": "text", "text": "Edited fix.txt."}],
+            "end_turn",
+            execute,
+        )
+        self.assertFalse(again)
+        shown = display_messages(transcript)
+        self.assertEqual([item["type"] for item in shown], ["user", "tool", "assistant"])
+        self.assertEqual(shown[1]["title"], "file_editor")
+        self.assertEqual(shown[1]["tool_input"]["path"], "fix.txt")
+        self.assertIn("done", shown[1]["text"])
+        followup = messages_for_model(transcript + [{"id": "u2", "role": "user", "content": "What file?"}])
+        self.assertEqual(followup[0]["content"], "edit the note")
+        self.assertEqual(followup[-1]["content"], "What file?")
+
+    def test_a_session_uses_the_agent_you_pick(self):
+        app = self.fleet.get_app("rivet")
+        app["suite_command"] = "python3 -c 'print(\"suite-ok\")'"
+        app["suite_cwd"] = self.tmp.name
+        self.fleet.save_app(app)
+        created = create_chat_session(self.fleet, "rivet-coder")
+        reply = post_session_message(self.fleet, created["id"], "Run the regression suite for Rivet")
+        self.assertNotIn("suite-ok", reply["answer"])
+        self.assertEqual(snapshot(self.fleet)["qa_runs"], [])
+        self.assertEqual(snapshot(self.fleet)["sessions"][0]["title"], "Run the regression suite for Rivet")
+        moved = set_session_agent(self.fleet, created["id"], "rivet-qa")
+        self.assertEqual(moved["agent_id"], "rivet-qa")
+
+    def test_webhook_starts_a_session_for_the_chosen_agent(self):
+        self.fleet.put_secret("STRIPE_SECRET_KEY", "sk_test_should_not_leak")
+        created = create_webhook(
+            self.fleet,
+            "New Relic alerts",
+            "rivet-qa",
+            "Alert: {{ payload.condition_name }}\n{{ payload }}",
+        )
+        hook = created["webhook"]
+        self.assertFalse(hook["enabled"])
+        self.assertNotIn(created["token"], json.dumps(snapshot(self.fleet)))
+        self.assertNotIn("token_hash", json.dumps(snapshot(self.fleet)["webhooks"]))
+        off_status, off = receive(self.fleet, hook["id"], created["token"], {"condition_name": "error rate"})
+        self.assertEqual(off_status, 410)
+        self.assertEqual(snapshot(self.fleet)["sessions"], [])
+        bad_status, _bad = receive(self.fleet, hook["id"], "wrong", {"condition_name": "error rate"})
+        self.assertEqual(bad_status, 401)
+        update_webhook(self.fleet, hook["id"], {"enabled": True})
+        status, body = receive(
+            self.fleet,
+            hook["id"],
+            created["token"],
+            {"condition_name": "error rate", "note": "sk_test_should_not_leak"},
+        )
+        self.assertEqual(status, 202)
+        snap = snapshot(self.fleet)
+        session = snap["sessions"][0]
+        self.assertEqual(session["agent_id"], "rivet-qa")
+        self.assertEqual(session["title"], "New Relic alerts")
+        user = next(row for row in snap["messages"] if row["scope"] == f"chat:{session['id']}" and row["role"] == "user")
+        self.assertIn("Alert: error rate", user["body"])
+        self.assertNotIn("sk_test_should_not_leak", user["body"])
+        self.assertNotIn("sk_test_should_not_leak", snap["deliveries"][0]["body"])
+        rotated = rotate_token(self.fleet, hook["id"])
+        stale, _stale = receive(self.fleet, hook["id"], created["token"], {"condition_name": "again"})
+        self.assertEqual(stale, 401)
+        fresh, _fresh = receive(self.fleet, hook["id"], rotated["token"], {"condition_name": "again"})
+        self.assertEqual(fresh, 202)
+        rendered = render_message("{{ payload.items[0].id }}", {"items": [{"id": "abc"}]}, hook)
+        self.assertEqual(rendered, "abc")
+
+    def test_skills_are_tools_and_stay_out_of_the_prompt(self):
+        from fleet.loop import build_turn
+        marker = "REFERENCE_ONLY_MARKER"
+        self.fleet.save_skill(
+            "watch",
+            "---\nname: watch\ndescription: Read one catalog step.\n---\n\n# Watch\n\n"
+            "Open the reference file before deciding a step failed.\n\n"
+            f"{marker}\n",
+        )
+        with self.fleet._conn() as conn:
+            conn.execute(
+                "INSERT INTO skill_files(skill_name, path, content) VALUES(?,?,?)",
+                ("watch", "references/resource.md", "The long reference. " + marker),
+            )
+        agent = {"instructions": "Watch the app.", "skills": ["watch"], "tools": ["logs"], "app_id": "rivet"}
+        system, tools = build_turn(self.fleet, agent)
+        names = [item["name"] for item in tools]
+        self.assertIn("skill_watch", names)
+        self.assertIn("skill_resource", names)
+        self.assertNotIn("bash", names)
+        self.assertNotIn(marker, system)
+        self.assertIn("Read one catalog step.", system)
+        loaded = self.fleet.execute_tool("skill_watch", {}, agent)
+        self.assertIn(marker, loaded["output"])
+        self.assertIn("references/resource.md", loaded["output"])
+        listed = self.fleet.execute_tool("skill_resource", {"skill_name": "watch", "action": "list"}, agent)
+        self.assertIn("references/resource.md", listed["output"])
+        opened = self.fleet.execute_tool(
+            "skill_resource",
+            {"skill_name": "watch", "action": "resource", "path": "references/resource.md"},
+            agent,
+        )
+        self.assertIn(marker, opened["output"])
+
+    def test_tools_come_from_one_registry(self):
+        from fleet.tools import catalog, names, schemas_for
+        self.assertEqual(names(), ("bash", "file_editor", "qa", "deploy", "github_issue", "logs", "execute_sql"))
+        offered = schemas_for({"qa", "bash"})
+        self.assertEqual([item["name"] for item in offered], ["bash", "qa"])
+        self.assertIn("description", offered[0]["input_schema"]["properties"]["command"])
+        snap = snapshot(self.fleet)
+        self.assertEqual([item["name"] for item in snap["tools"]], list(names()))
+        self.assertEqual(snap["tool_choices"], list(names()))
+        agent = self.fleet.get_agent("rivet-qa")
+        with self.assertRaises(KeyError):
+            self.fleet.execute_tool("not_a_tool", {}, agent)
+
+    def test_checkout_logs_and_github_issues_are_agent_tools(self):
+        from fleet.core import attach_checkout
+        from fleet.logs import steps_from_text
+
+        repo = Path(self.tmp.name) / "rivet"
+        repo.mkdir()
+        self.fleet.bash("git init && git checkout -B master", str(repo))
+        attached = attach_checkout(self.fleet, "rivet", repo)
+        self.assertTrue(attached["attached"])
+        status = self.fleet.bash("git status --short", attached["path"])
+        self.assertTrue(status["ok"], status["output"])
+        self.assertEqual(self.fleet.get_app("rivet")["checkout"], attached["path"])
+
+        counted = steps_from_text(
+            [{"workflow": "quote_page", "step": "page_rendered", "owner": "get-work-item-quote", "failure": "blank"}],
+            '{"workflow":"quote_page","step":"page_rendered","outcome":"failed","error":"blank page"}\n',
+        )
+        self.assertEqual(counted[0]["failed"], 1)
+        self.assertEqual(counted[0]["last_error"], "blank page")
+        agent = self.fleet.get_agent("rivet-coder")
+        breakdown = self.fleet.execute_tool("logs", {}, agent)
+        self.assertIn("quote_page", json.dumps(breakdown["steps"]))
+        self.assertTrue(any("netlify_token" in note for note in breakdown["notes"]))
+        self.assertTrue(any("render_service" in note for note in breakdown["notes"]))
+
+        created = self.fleet.execute_tool("github_issue", {"action": "create", "title": "Deposit stayed quoted", "body": "card succeeded"}, agent)
+        self.assertTrue(created["ok"])
+        listed = self.fleet.execute_tool("github_issue", {"action": "list"}, agent)
+        self.assertEqual(listed["issues"][0]["title"], "Deposit stayed quoted")
+        self.assertIsInstance(self.fleet._github_for_app(self.fleet.get_app("rivet")), MemoryGitHub)
+
+        bare = Fleet(Path(self.tmp.name) / "live.sqlite", "test-bootstrap-key")
+        seed_rivet(bare, Path(__file__).resolve().parents[1] / "fleet" / "catalogs" / "rivet.json", Path(__file__).resolve().parents[1] / "skills")
+        bare.put_secret("github_token", "ghp_test_value_should_not_leak")
+        self.assertIsInstance(bare._github_for_app(bare.get_app("rivet")), LiveGitHub)
+
+    def test_production_checkout_follows_the_remote_tip(self):
+        from fleet.core import cut_issue_branch, sync_production_checkout
+
+        def git(command: str, cwd: Path) -> str:
+            proc = subprocess.run(["bash", "-lc", command], cwd=cwd, capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            return (proc.stdout + proc.stderr).strip()
+
+        remote = Path(self.tmp.name) / "remote.git"
+        seed = Path(self.tmp.name) / "seed"
+        dirty = Path(self.tmp.name) / "dirty"
+        remote.mkdir()
+        seed.mkdir()
+        dirty.mkdir()
+        (dirty / "local-only.txt").write_text("not production")
+        git("git init --bare -b master", remote)
+        git(
+            "git init && git checkout -B master && "
+            "echo live > app.txt && git add app.txt && "
+            "git -c user.email=t@example.com -c user.name=test commit -m live && "
+            f"git remote add origin {remote} && git push origin master",
+            seed,
+        )
+        app = self.fleet.get_app("rivet")
+        app["git_remote"] = str(remote)
+        app["default_branch"] = "master"
+        app["checkout"] = str(dirty)
+        self.fleet.save_app(app)
+        checkouts = Path(self.tmp.name) / "checkouts"
+        synced = sync_production_checkout(self.fleet, "rivet", checkouts)
+        self.assertTrue(synced["aligned"], synced)
+        self.assertEqual(Path(synced["path"]).resolve(), (checkouts / "rivet").resolve())
+        self.assertEqual((Path(synced["path"]) / "app.txt").read_text().strip(), "live")
+        self.assertEqual((dirty / "local-only.txt").read_text(), "not production")
+        git(
+            "echo shipped > app.txt && git add app.txt && "
+            "git -c user.email=t@example.com -c user.name=test commit -m shipped && git push origin master",
+            seed,
+        )
+        again = sync_production_checkout(self.fleet, "rivet", checkouts)
+        self.assertEqual((Path(again["path"]) / "app.txt").read_text().strip(), "shipped")
+        cut = cut_issue_branch(again["path"], "jops/issue-9", "master", None)
+        self.assertTrue(cut["ok"], cut["output"])
+        self.assertEqual(git("git rev-parse --abbrev-ref HEAD", Path(again["path"])), "jops/issue-9")
+        self.assertEqual(git("git rev-parse HEAD", Path(again["path"])), git("git rev-parse master", seed))
+
+    def test_database_read_is_select_only_and_hides_the_url(self):
+        from fleet.loop import build_turn
+        from fleet.sql_read import validate_sql
+        refused, reason = validate_sql("DELETE FROM work_items")
+        self.assertFalse(refused)
+        self.assertIn("DELETE", reason)
+        allowed, _ = validate_sql("SELECT id, op_status FROM work_items WHERE id = 2018")
+        self.assertTrue(allowed)
+        agent = self.fleet.get_agent("rivet-coder")
+        missing = self.fleet.execute_tool("execute_sql", {"sql": "SELECT 1"}, agent)
+        self.assertFalse(missing["ok"])
+        self.assertIn("SUPABASE_DB_URL", missing["output"])
+        self.fleet.put_secret("SUPABASE_DB_URL", "postgresql://user:secret-pass@db.example:5432/postgres")
+        stacked = self.fleet.execute_tool("execute_sql", {"sql": "SELECT 1; DELETE FROM work_items"}, agent)
+        self.assertFalse(stacked["ok"])
+        self.assertNotIn("secret-pass", stacked["output"])
+        system, tools = build_turn(self.fleet, agent)
+        self.assertIn("skill_database_read", [item["name"] for item in tools])
+        self.assertIn("execute_sql", [item["name"] for item in tools])
+        self.assertNotIn("secret-pass", system)
+        loaded = self.fleet.execute_tool("skill_database_read", {}, agent)
+        self.assertIn("references/work-items.md", loaded["output"])
 
     def test_direct_deploy_is_refused_without_a_passing_qa_run(self):
         issue = self.fleet.report_issue("rivet", "x", "y", business_id="b", user_id="u")

@@ -90,6 +90,12 @@ class MemoryGitHub:
         self.pulls.append(pull)
         return pull
 
+    def list_issues(self, repo: str, state: str = "open") -> list:
+        return [
+            issue for issue in self.issues
+            if issue["repo"] == repo and (state == "all" or issue.get("state") == state)
+        ]
+
 
 class LiveGitHub:
     def __init__(self, token: str):
@@ -130,6 +136,18 @@ class LiveGitHub:
         })
         return {"number": data.get("number"), "repo": repo, "title": title, "head": head, "base": base, "html_url": data.get("html_url")}
 
+    def list_issues(self, repo: str, state: str = "open") -> list:
+        if state not in {"open", "closed", "all"}:
+            state = "open"
+        data = self._request("GET", f"/repos/{repo}/issues?state={state}&per_page=30")
+        if not isinstance(data, list):
+            return []
+        return [
+            {"number": row.get("number"), "title": row.get("title"), "state": row.get("state")}
+            for row in data
+            if isinstance(row, dict) and "pull_request" not in row
+        ]
+
 
 class Fleet:
     def __init__(self, db_path: str | Path, bootstrap_key: str, github=None):
@@ -137,7 +155,8 @@ class Fleet:
             raise RuntimeError("JOPS_BOOTSTRAP_KEY is required. This service does not write a .env file.")
         self.db_path = str(db_path)
         self.fernet = _fernet(bootstrap_key.strip())
-        self.github = github if github is not None else MemoryGitHub()
+        self._github_override = github
+        self._memory_github = MemoryGitHub()
         self._init_db()
 
     @contextmanager
@@ -210,8 +229,55 @@ class Fleet:
                   target TEXT NOT NULL,
                   status TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS console_messages (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  scope TEXT NOT NULL,
+                  role TEXT NOT NULL,
+                  body TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS skill_files (
+                  skill_name TEXT NOT NULL,
+                  path TEXT NOT NULL,
+                  content TEXT NOT NULL,
+                  PRIMARY KEY (skill_name, path)
+                );
+                CREATE TABLE IF NOT EXISTS chat_sessions (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  agent_id TEXT NOT NULL,
+                  title TEXT NOT NULL,
+                  pinned INTEGER NOT NULL DEFAULT 0,
+                  origin TEXT NOT NULL DEFAULT 'chat',
+                  messages TEXT NOT NULL DEFAULT '[]',
+                  is_running INTEGER NOT NULL DEFAULT 0,
+                  app_id TEXT
+                );
+                CREATE TABLE IF NOT EXISTS session_artifacts (
+                  session_id INTEGER NOT NULL,
+                  filename TEXT NOT NULL,
+                  content TEXT NOT NULL,
+                  PRIMARY KEY (session_id, filename)
+                );
+                CREATE TABLE IF NOT EXISTS webhooks (
+                  id TEXT PRIMARY KEY,
+                  name TEXT NOT NULL,
+                  agent_id TEXT NOT NULL,
+                  enabled INTEGER NOT NULL,
+                  instructions TEXT NOT NULL,
+                  token_hash TEXT NOT NULL,
+                  created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS webhook_deliveries (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  webhook_id TEXT NOT NULL,
+                  received_at TEXT NOT NULL,
+                  status TEXT NOT NULL,
+                  body TEXT NOT NULL,
+                  detail TEXT NOT NULL,
+                  session_id INTEGER
+                );
                 """
             )
+            _ensure_session_columns(conn)
 
     def put_secret(self, name: str, value: str) -> None:
         if name.strip() in {".env", ".env.local"} or name.endswith(".env"):
@@ -229,6 +295,10 @@ class Fleet:
         if not row:
             return None
         return self.fernet.decrypt(row["ciphertext"].encode()).decode()
+
+    def delete_secret(self, name: str) -> None:
+        with self._conn() as conn:
+            conn.execute("DELETE FROM secrets WHERE name=?", (name,))
 
     def secret_names(self) -> set[str]:
         with self._conn() as conn:
@@ -293,12 +363,12 @@ class Fleet:
             )
 
     def _github_for_app(self, app: dict):
-        if isinstance(self.github, MemoryGitHub):
-            return self.github
+        if self._github_override is not None:
+            return self._github_override
         token = self.get_secret(app.get("github_token_secret") or "github_token")
         if token:
             return LiveGitHub(token)
-        return self.github
+        return self._memory_github
 
     def _catalog_step(self, app: dict, workflow: str, step: str) -> dict | None:
         for item in app.get("steps") or []:
@@ -490,28 +560,45 @@ class Fleet:
         raise ValueError(f"Unknown file_editor command {command}")
 
     def execute_tool(self, name: str, tool_input: dict, agent: dict) -> dict:
-        """Run one tool immediately. There is no approval prompt."""
-        app = self.get_app(agent["app_id"])
-        workspace = tool_input.get("cwd") or app.get("checkout") or "."
-        if name == "bash":
-            return self.bash(tool_input["command"], workspace)
-        if name == "file_editor":
-            return self.file_editor(workspace, tool_input["command"], tool_input["path"], **{
-                k: tool_input[k] for k in ("file_text", "old_str", "new_str", "insert_line") if k in tool_input
-            })
-        if name == "qa":
-            return self.run_qa(app["id"], tool_input.get("issue_id"))
-        if name == "deploy":
-            return self.deploy(app["id"], tool_input.get("issue_id"))
-        if name == "github_issue":
-            return self._github_tool(app, tool_input)
-        raise KeyError(name)
+        """Run one tool call. Skill loads and skill_resource go first, then the registry."""
+        from fleet.loop import dispatch
+        return dispatch(self, name, tool_input, agent)
 
     def _github_tool(self, app: dict, tool_input: dict) -> dict:
-        action = tool_input["action"]
+        action = (tool_input.get("action") or "").strip()
+        repo = app.get("github_repo") or _repo_from_remote(app.get("git_remote", ""))
+        github = self._github_for_app(app)
+        if action == "list":
+            return {"ok": True, "issues": github.list_issues(repo, tool_input.get("state") or "open")}
+        if action == "create":
+            title = (tool_input.get("title") or "").strip()
+            if not title:
+                return {"ok": False, "output": "create needs a title."}
+            issue = self.report_issue(app["id"], title, tool_input.get("body") or "")
+            return {"ok": True, "issue": {"id": issue["id"], "number": issue.get("github_number"), "title": issue["title"]}}
+        if action == "comment":
+            body = tool_input.get("body") or ""
+            if tool_input.get("issue_id"):
+                self.comment_issue(int(tool_input["issue_id"]), body)
+                return {"ok": True}
+            number = tool_input.get("number")
+            if number is None:
+                return {"ok": False, "output": "comment needs issue_id or number."}
+            github.comment(repo, int(number), body)
+            return {"ok": True}
+        if action == "close":
+            if tool_input.get("issue_id"):
+                self.set_stage(int(tool_input["issue_id"]), "closed")
+                return {"ok": True}
+            number = tool_input.get("number")
+            if number is None:
+                return {"ok": False, "output": "close needs issue_id or number."}
+            github.close_issue(repo, int(number))
+            return {"ok": True, "closed": int(number)}
         if action == "open_pr":
-            repo = app.get("github_repo") or _repo_from_remote(app.get("git_remote", ""))
-            pull = self._github_for_app(app).open_pull(
+            if not tool_input.get("title") or not tool_input.get("head"):
+                return {"ok": False, "output": "open_pr needs title and head."}
+            pull = github.open_pull(
                 repo,
                 tool_input["title"],
                 tool_input["head"],
@@ -519,83 +606,97 @@ class Fleet:
                 tool_input.get("body") or "",
             )
             return {"ok": True, "pull": pull}
-        raise ValueError(action)
+        if action == "work":
+            issue_id = tool_input.get("issue_id")
+            if issue_id is None and tool_input.get("number") is not None:
+                with self._conn() as conn:
+                    row = conn.execute(
+                        "SELECT id FROM issues WHERE app_id=? AND github_number=?",
+                        (app["id"], int(tool_input["number"])),
+                    ).fetchone()
+                if not row:
+                    return {"ok": False, "output": "No local issue with that GitHub number."}
+                issue_id = row["id"]
+            if issue_id is None:
+                return {"ok": False, "output": "work needs issue_id or number."}
+            return self.run_coder(int(issue_id))
+        return {"ok": False, "output": "action must be list, create, comment, close, open_pr, or work."}
 
     def run_agent(self, agent_id: str, message: str, scripted_calls: list[dict] | None = None) -> dict:
         agent = self.get_agent(agent_id)
         calls = []
         if scripted_calls is not None:
             for call in scripted_calls:
-                calls.append({"name": call["name"], "result": self.execute_tool(call["name"], call.get("input") or {}, agent)})
+                calls.append({
+                    "name": call["name"],
+                    "input": call.get("input") or {},
+                    "result": self.execute_tool(call["name"], call.get("input") or {}, agent),
+                })
             return {"message": message, "calls": calls}
-        key = self.get_secret("anthropic_api_key")
+        key = self.get_secret("ANTHROPIC_API_KEY") or self.get_secret("anthropic_api_key")
         if not key:
             return {"message": message, "calls": [], "error": "No model key stored. Pass scripted tool calls or store anthropic_api_key."}
-        return self._model_loop(agent, message, key)
+        import uuid
+        outcome = self.continue_transcript(
+            agent,
+            [{"id": str(uuid.uuid4()), "role": "user", "content": message}],
+            key,
+        )
+        return {"message": outcome.get("message") or "", "calls": [], "error": outcome.get("error"), "messages": outcome["messages"]}
 
-    def _model_loop(self, agent: dict, message: str, api_key: str) -> dict:
-        skill_text = []
-        for name in agent.get("skills") or []:
-            with self._conn() as conn:
-                row = conn.execute("SELECT instructions FROM skills WHERE name=?", (name,)).fetchone()
-            if row:
-                skill_text.append(row["instructions"])
-        system = agent.get("instructions", "") + "\n\n" + "\n\n".join(skill_text)
-        tools = [
-            {"name": "bash", "description": "Run a shell command. Git writes on protected branches are blocked.",
-             "input_schema": {"type": "object", "properties": {"command": {"type": "string"}, "cwd": {"type": "string"}}, "required": ["command"]}},
-            {"name": "file_editor", "description": "View, create, or edit a file inside the workspace.",
-             "input_schema": {"type": "object", "properties": {
-                 "command": {"type": "string"}, "path": {"type": "string"}, "file_text": {"type": "string"},
-                 "old_str": {"type": "string"}, "new_str": {"type": "string"}, "insert_line": {"type": "integer"},
-                 "cwd": {"type": "string"},
-             }, "required": ["command", "path"]}},
-            {"name": "qa", "description": "Run this app's regression suite.",
-             "input_schema": {"type": "object", "properties": {"issue_id": {"type": "integer"}}, "required": []}},
-            {"name": "deploy", "description": "Deploy this app. Refuses unless the latest QA run for the issue passed.",
-             "input_schema": {"type": "object", "properties": {"issue_id": {"type": "integer"}}, "required": ["issue_id"]}},
-            {"name": "github_issue", "description": "Open a pull request. The GitHub token stays inside this tool.",
-             "input_schema": {"type": "object", "properties": {
-                 "action": {"type": "string"}, "title": {"type": "string"}, "head": {"type": "string"},
-                 "base": {"type": "string"}, "body": {"type": "string"},
-             }, "required": ["action", "title", "head"]}},
-        ]
-        messages = [{"role": "user", "content": message}]
-        calls = []
+    def continue_transcript(self, agent: dict, transcript: list, api_key: str) -> dict:
+        """Run QRT's tool loop on a stored transcript. The caller has already appended the new user message."""
+        from fleet.loop import build_turn
+        from fleet.turn import apply_model_turn, assistant_text, close_open_tools, messages_for_model
+        from fleet.vault import redact, user_variables
+
+        system, tools = build_turn(self, agent)
+        secrets = list(user_variables(self).values())
+        working = list(transcript)
+
+        def execute(name, tool_input):
+            return self.execute_tool(name, tool_input, agent)
+
+        def scrub(text):
+            return redact(text, secrets)
+
         for _ in range(8):
-            payload = json.dumps({
-                "model": "claude-sonnet-4-5",
-                "max_tokens": 2048,
-                "system": system,
-                "tools": tools,
-                "messages": messages,
-            }).encode()
-            req = urllib.request.Request(
-                "https://api.anthropic.com/v1/messages",
-                data=payload,
-                method="POST",
-                headers={
-                    "x-api-key": api_key,
-                    "anthropic-version": "2023-06-01",
-                    "Content-Type": "application/json",
-                },
-            )
-            with urllib.request.urlopen(req, timeout=60) as resp:
-                data = json.loads(resp.read().decode())
-            content = data.get("content") or []
-            if data.get("stop_reason") != "tool_use":
-                text = "".join(block.get("text", "") for block in content if block.get("type") == "text")
-                return {"message": text, "calls": calls}
-            messages.append({"role": "assistant", "content": content})
-            results = []
-            for block in content:
-                if block.get("type") != "tool_use":
-                    continue
-                result = self.execute_tool(block["name"], block.get("input") or {}, agent)
-                calls.append({"name": block["name"], "result": result})
-                results.append({"type": "tool_result", "tool_use_id": block["id"], "content": json.dumps(result)})
-            messages.append({"role": "user", "content": results})
-        return {"message": "", "calls": calls, "error": "Max iterations reached"}
+            try:
+                data = self._anthropic(system, tools, messages_for_model(working), api_key)
+            except Exception as exc:
+                note = f"The model call failed: {exc}"
+                working = close_open_tools(working, note)
+                return {"messages": working, "message": note, "error": str(exc)}
+            working, again = apply_model_turn(working, data.get("content") or [], data.get("stop_reason"), execute, scrub)
+            if not again:
+                if working:
+                    _scrub_text(working[-1], scrub)
+                text = assistant_text(working[-1]) if working else ""
+                return {"messages": working, "message": text}
+        working = close_open_tools(working, "Stopped after 8 tool rounds.")
+        return {"messages": working, "message": "Stopped after 8 tool rounds.", "error": "Max iterations reached"}
+
+    def _anthropic(self, system: str, tools: list, messages: list, api_key: str) -> dict:
+        body = {
+            "model": "claude-sonnet-4-5",
+            "max_tokens": 2048,
+            "system": system,
+            "messages": messages,
+        }
+        if tools:
+            body["tools"] = tools
+        req = urllib.request.Request(
+            "https://api.anthropic.com/v1/messages",
+            data=json.dumps(body).encode(),
+            method="POST",
+            headers={
+                "x-api-key": api_key,
+                "anthropic-version": "2023-06-01",
+                "Content-Type": "application/json",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            return json.loads(resp.read().decode())
 
     def run_qa(self, app_id: str, issue_id: int | None = None) -> dict:
         app = self.get_app(app_id)
@@ -604,15 +705,20 @@ class Fleet:
         if not command:
             result = {"passed": False, "output": "No suite_command on this app."}
         else:
+            from fleet.vault import redact, user_variables
+
+            granted = user_variables(self)
+            env = self.scrub_env()
+            env.update(granted)
             proc = subprocess.run(
                 ["bash", "-lc", command],
                 cwd=cwd,
                 capture_output=True,
                 text=True,
                 timeout=600,
-                env=self.scrub_env(),
+                env=env,
             )
-            output = (proc.stdout or "") + (proc.stderr or "")
+            output = redact((proc.stdout or "") + (proc.stderr or ""), list(granted.values()))
             result = {"passed": proc.returncode == 0, "output": output}
         with self._conn() as conn:
             conn.execute(
@@ -668,13 +774,16 @@ class Fleet:
         self.comment_issue(issue_id, "Started on this issue.")
         workspace = app.get("checkout")
         branch = f"jops/issue-{issue['github_number'] or issue_id}"
+        base = app.get("default_branch") or "main"
         if workspace:
-            self.execute_tool("bash", {"command": f"git checkout -B {branch}", "cwd": workspace}, agent)
+            cut = cut_issue_branch(workspace, branch, base, self.get_secret("github_token"))
+            if not cut["ok"]:
+                self.comment_issue(issue_id, "Could not cut a branch from the remote. No edit was started.\n\n" + cut["output"][-500:])
+                return {"issue_id": issue_id, "deployed": False, "qa": {"passed": False, "output": cut["output"]}}
         qa = self.run_qa(app["id"], issue_id)
         if not qa["passed"]:
             self.comment_issue(issue_id, "QA failed. Deploy was not run.\n\n" + qa["output"][-2000:])
             return {"issue_id": issue_id, "deployed": False, "qa": qa}
-        base = app.get("default_branch") or "main"
         pull = self.execute_tool("github_issue", {
             "action": "open_pr",
             "title": issue["title"],
@@ -693,6 +802,39 @@ class Fleet:
         self.comment_issue(issue_id, f"QA passed and the deploy finished. {link}")
         self.set_stage(issue_id, "closed")
         return {"issue_id": issue_id, "deployed": True, "qa": qa, "pull": pull}
+
+
+def _scrub_text(message: dict, scrub) -> None:
+    content = message.get("content")
+    if isinstance(content, str):
+        message["content"] = scrub(content)
+    elif isinstance(content, list):
+        for block in content:
+            if block.get("type") == "text":
+                block["text"] = scrub(block.get("text") or "")
+
+
+def _ensure_session_columns(conn) -> None:
+    """Older databases were created before sessions stored a transcript."""
+    existing = {row[1] for row in conn.execute("PRAGMA table_info(chat_sessions)")}
+    statements = {
+        "pinned": "ALTER TABLE chat_sessions ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0",
+        "origin": "ALTER TABLE chat_sessions ADD COLUMN origin TEXT NOT NULL DEFAULT 'chat'",
+        "messages": "ALTER TABLE chat_sessions ADD COLUMN messages TEXT NOT NULL DEFAULT '[]'",
+        "is_running": "ALTER TABLE chat_sessions ADD COLUMN is_running INTEGER NOT NULL DEFAULT 0",
+        "app_id": "ALTER TABLE chat_sessions ADD COLUMN app_id TEXT",
+    }
+    for name, statement in statements.items():
+        if name not in existing:
+            conn.execute(statement)
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS session_artifacts (
+             session_id INTEGER NOT NULL,
+             filename TEXT NOT NULL,
+             content TEXT NOT NULL,
+             PRIMARY KEY (session_id, filename)
+           )"""
+    )
 
 
 def _repo_from_remote(remote: str) -> str:
@@ -730,18 +872,136 @@ def seed_rivet(fleet: Fleet, catalog_path: Path, skills_dir: Path, checkout: str
     fleet.save_agent({
         "id": "rivet-qa",
         "app_id": "rivet",
-        "instructions": "Run the Rivet regression suite. Do not deploy.",
-        "skills": ["qa"],
-        "tools": ["qa", "bash"],
+        "instructions": "Run the Rivet regression suite. Read logs and the database when a step fails. Do not deploy.",
+        "skills": ["qa", "database-read"],
+        "tools": ["qa", "bash", "logs", "execute_sql"],
     })
     fleet.save_agent({
         "id": "rivet-coder",
         "app_id": "rivet",
-        "instructions": "Fix the GitHub issue on a branch. Run QA. Deploy only after QA passes. Never commit on the default branch.",
-        "skills": ["code", "deploy"],
-        "tools": ["bash", "file_editor", "qa", "deploy", "github_issue"],
+        "instructions": "Fix the GitHub issue on a branch. Read the logs and the database before editing. Run QA. Deploy only after QA passes. Never commit on the default branch.",
+        "skills": ["code", "deploy", "database-read"],
+        "tools": ["bash", "file_editor", "qa", "deploy", "github_issue", "logs", "execute_sql"],
     })
-    for name in ("alert", "qa", "code", "deploy"):
-        path = skills_dir / name / "SKILL.md"
+    for name in ("alert", "qa", "code", "deploy", "skill-creator", "database-read"):
+        folder = skills_dir / name
+        path = folder / "SKILL.md"
         if path.exists():
             fleet.save_skill(name, path.read_text())
+            _seed_skill_files(fleet, folder, name)
+
+
+def _git(cwd: Path, args: list[str], token: str | None = None, timeout: int = 120) -> dict:
+    """Run git without writing a token into the remote URL or the shell environment."""
+    command = ["git"]
+    if token:
+        basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+        command += ["-c", f"http.extraheader=AUTHORIZATION: basic {basic}"]
+    command += args
+    env = os.environ.copy()
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    try:
+        proc = subprocess.run(
+            command, cwd=cwd, capture_output=True, text=True, timeout=timeout,
+            env=env, stdin=subprocess.DEVNULL,
+        )
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "output": "git timed out"}
+    output = (proc.stdout or "") + (proc.stderr or "")
+    if token and token in output:
+        output = output.replace(token, "[redacted]")
+    return {"ok": proc.returncode == 0, "output": output}
+
+
+def sync_production_checkout(fleet: Fleet, app_id: str, checkouts: Path) -> dict:
+    """Clone the app remote into a JOPS-owned directory and match origin/<default branch>.
+
+    A developer working tree is not the code customers are running. When this
+    clone is on the default branch it is reset to the remote tip. An issue
+    branch already cut from that tip is left in place.
+    """
+    app = fleet.get_app(app_id)
+    remote = app.get("git_remote")
+    branch = app.get("default_branch") or "main"
+    if not remote:
+        return {"aligned": False, "reason": "no git remote"}
+    checkouts.mkdir(parents=True, exist_ok=True)
+    dest = checkouts / app_id
+    token = fleet.get_secret("github_token")
+    if not (dest / ".git").exists():
+        if dest.exists():
+            return {"aligned": False, "reason": "checkout path exists and is not a git repo"}
+        cloned = _git(checkouts, ["clone", "--branch", branch, remote, app_id], token, timeout=180)
+        if not cloned["ok"]:
+            _drop_foreign_checkout(fleet, app, dest)
+            return {"aligned": False, "reason": cloned["output"][-400:]}
+    fetched = _git(dest, ["fetch", "origin", branch], token)
+    if not fetched["ok"]:
+        _drop_foreign_checkout(fleet, app, dest)
+        return {"aligned": False, "reason": fetched["output"][-400:], "path": str(dest.resolve())}
+    head = _git(dest, ["rev-parse", "--abbrev-ref", "HEAD"])
+    current = head["output"].strip()
+    if current in {branch, "HEAD"}:
+        reset = _git(dest, ["reset", "--hard", f"origin/{branch}"])
+        if not reset["ok"]:
+            return {"aligned": False, "reason": reset["output"][-400:], "path": str(dest.resolve())}
+    commit = _git(dest, ["rev-parse", "HEAD"])
+    checkout = str(dest.resolve())
+    app["checkout"] = checkout
+    app["suite_cwd"] = checkout
+    fleet.save_app(app)
+    return {"aligned": True, "path": checkout, "branch": branch, "commit": commit["output"].strip()}
+
+
+def cut_issue_branch(workspace: str, branch: str, base: str, token: str | None) -> dict:
+    """Point a fix branch at origin/<base>. An existing fix branch is checked out as it is."""
+    cwd = Path(workspace)
+    fetched = _git(cwd, ["fetch", "origin", base], token)
+    if not fetched["ok"]:
+        return fetched
+    listed = _git(cwd, ["branch", "--list", branch])
+    if listed["output"].strip():
+        return _git(cwd, ["checkout", branch])
+    return _git(cwd, ["checkout", "-B", branch, f"origin/{base}"])
+
+
+def _drop_foreign_checkout(fleet: Fleet, app: dict, owned: Path) -> None:
+    current = app.get("checkout")
+    if not current:
+        return
+    try:
+        foreign = Path(current).resolve() != owned.resolve()
+    except OSError:
+        foreign = True
+    if foreign:
+        app["checkout"] = None
+        fleet.save_app(app)
+
+
+def attach_checkout(fleet: Fleet, app_id: str, path: Path) -> dict:
+    """Point an app at a local git checkout. The path stays in the database, not in the catalog file."""
+    if not (path / ".git").exists():
+        return {"attached": False, "reason": "no git checkout"}
+    app = fleet.get_app(app_id)
+    checkout = str(path.resolve())
+    app["checkout"] = checkout
+    app["suite_cwd"] = checkout
+    fleet.save_app(app)
+    return {"attached": True, "path": checkout}
+
+
+def _seed_skill_files(fleet: Fleet, folder: Path, name: str) -> None:
+    for kind in ("references", "scripts", "assets", "examples"):
+        root = folder / kind
+        if not root.is_dir():
+            continue
+        for file in root.rglob("*"):
+            if not file.is_file() or file.stat().st_size > 200_000:
+                continue
+            relative = file.relative_to(folder).as_posix()
+            with fleet._conn() as conn:
+                conn.execute(
+                    """INSERT INTO skill_files(skill_name, path, content) VALUES(?,?,?)
+                       ON CONFLICT(skill_name, path) DO UPDATE SET content=excluded.content""",
+                    (name, relative, file.read_text()),
+                )

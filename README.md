@@ -18,6 +18,6 @@ cd web && npm install && npm run build && cd ..
 JOPS_BOOTSTRAP_KEY=... python main.py
 ```
 
-The console reads registered products, agents, skills, issues, sessions, and webhooks. Token cost, schedules, and live runtime are labeled as not measured. Secret values are not shown.
+The console reads registered products, agents, skills, tools, issues, sessions, and webhooks. Token cost, schedules, and live runtime are labeled as not measured. Secret values are not shown. The UI source is `web/`. Each app's files come from a clone of `origin/<default branch>` under `data/checkouts/`, which is gitignored.
 
-How the autonomous system fits together — agents, skills, tools, tasks, and webhooks — is in [ARCHITECTURE.md](ARCHITECTURE.md).
+How the autonomous system fits together — agents, skills, tools, tasks, and webhooks — is in [ARCHITECTURE.md](ARCHITECTURE.md). The rule for changing that loop is [AGENTS.md](AGENTS.md).

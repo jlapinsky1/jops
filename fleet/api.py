@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import json
-import re
 import secrets
-import urllib.parse
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -120,15 +118,13 @@ def create_app(fleet: Fleet) -> FastAPI:
         }
 
     @app.get("/login")
-    def login(error: str = "", account: str = ""):
+    def login(error: str = ""):
         allowed_errors = {
             "config", "denied", "account", "expired", "state", "invalid_client", "invalid_grant",
             "redirect_uri_mismatch", "unauthorized_client", "audience", "verify", "unverified",
         }
         code = error if error in allowed_errors else ""
-        if not re.fullmatch(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}", account or ""):
-            account = ""
-        return HTMLResponse(login_page(code, account))
+        return HTMLResponse(login_page(code))
 
     @app.get("/auth/google")
     def google_start(request: Request):
@@ -153,9 +149,8 @@ def create_app(fleet: Fleet) -> FastAPI:
                 identity, google_certs(), _env("JOPS_GOOGLE_CLIENT_ID"), allowed_emails(),
             )
         except SignInFailed as exc:
-            print(f"jops sign-in failed: {exc.code} {exc.email}", flush=True)
-            query = urllib.parse.urlencode({"error": exc.code, "account": exc.email})
-            response = RedirectResponse(f"/login?{query}", status_code=302)
+            print(f"jops sign-in failed: {exc.code}", flush=True)
+            response = RedirectResponse(f"/login?error={exc.code}", status_code=302)
             response.delete_cookie(STATE_COOKIE, path="/")
             return response
         except Exception as exc:

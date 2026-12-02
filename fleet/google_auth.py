@@ -7,7 +7,6 @@ verified email. Webhooks and the intake API do not use this cookie.
 from __future__ import annotations
 
 import base64
-import html
 import json
 import os
 import time
@@ -179,12 +178,11 @@ def google_certs() -> dict:
     return keys
 
 
-def login_page(error: str, account: str = "") -> str:
-    shown = html.escape(account)
+def login_page(error: str) -> str:
     notice = {
         "config": "Google sign-in is not configured on this server yet.",
         "denied": "That Google account cannot open JOPS.",
-        "account": f"Google signed in as {shown}. Only {html.escape(', '.join(sorted(allowed_emails())))} can open JOPS.",
+        "account": "That Google account cannot open JOPS.",
         "expired": "That Google sign-in expired. Try again.",
         "state": "Sign-in did not complete. Try again.",
         "invalid_client": "Google rejected the client secret.",
@@ -193,7 +191,7 @@ def login_page(error: str, account: str = "") -> str:
         "unauthorized_client": "Google rejected this client.",
         "audience": "The client ID on the server does not match this sign-in.",
         "verify": "Google's identity token could not be checked.",
-        "unverified": f"Google did not mark {shown or 'that account'} as a verified email.",
+        "unverified": "That Google account cannot open JOPS.",
     }.get(error, "")
     button = ""
     if google_configured():

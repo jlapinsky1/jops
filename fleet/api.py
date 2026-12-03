@@ -395,6 +395,7 @@ def build_default_app() -> FastAPI:
     if jarvis.exists():
         seed_jarvis(fleet, jarvis, skills)
         sync_production_checkout(fleet, "jarvis", data / "checkouts")
-    from fleet.watch import start_slack_watch
+    from fleet.watch import scrub_saved_threads, start_slack_watch
+    scrub_saved_threads(fleet)
     start_slack_watch(fleet)
     return create_app(fleet)

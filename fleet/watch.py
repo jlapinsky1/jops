@@ -133,14 +133,14 @@ def _watch(fleet, *, work: bool, fetch, judge, bot_user: str | None) -> list[dic
             issue = fleet.report_issue(
                 app["id"],
                 str(verdict.get("title") or "Jarvis missed the job")[:140],
-                _issue_body(verdict, thread, channel, ts),
+                issue_summary(verdict, channel, ts),
                 workflow="slack_review",
                 step="thread_reply",
             )
             result = {"opened": True, "ts": ts, "issue": issue}
             if work:
                 try:
-                    result["coder"] = fleet.run_coder(issue["id"])
+                    result["coder"] = fleet.run_coder(issue["id"], private_context=thread)
                 except Exception as exc:
                     result["coder_error"] = str(exc)
             results.append(result)
@@ -150,14 +150,41 @@ def _watch(fleet, *, work: bool, fetch, judge, bot_user: str | None) -> list[dic
     return results
 
 
-def _issue_body(verdict: dict, thread: str, channel: str, ts: str) -> str:
+def issue_summary(verdict: dict, channel: str, ts: str) -> str:
+    """What gets stored and shown. The Slack transcript stays out of the issue."""
     return "\n\n".join([
         str(verdict.get("what_happened") or "").strip(),
         "What the job required:\n" + str(verdict.get("what_the_job_required") or "").strip(),
-        "Decide the fix yourself. Change the prompt, a skill, or the code so the next reply does the job. Do not special-case this thread.",
+        "Decide the fix yourself. Change the prompt, a skill, or the code so the next reply does the job. Do not copy a Slack thread into the issue, a comment, or a pull request.",
         f"Channel: {channel}\nReply ts: {ts}",
-        "Thread:\n" + thread[:8000],
     ])
+
+
+def redact_slack_thread(body: str) -> str:
+    head, marker, _tail = (body or "").partition("\n\nThread:\n")
+    return head.rstrip() if marker else (body or "")
+
+
+def scrub_saved_threads(fleet) -> int:
+    """Remove Slack transcripts already stored on issues, including the GitHub copy."""
+    changed = []
+    with fleet._conn() as conn:
+        rows = conn.execute("SELECT id, app_id, repo, github_number, body FROM issues").fetchall()
+        for row in rows:
+            cleaned = redact_slack_thread(row["body"] or "")
+            if cleaned == (row["body"] or ""):
+                continue
+            conn.execute("UPDATE issues SET body=? WHERE id=?", (cleaned, row["id"]))
+            changed.append((row, cleaned))
+    for row, cleaned in changed:
+        if not row["github_number"] or not row["repo"]:
+            continue
+        try:
+            app = fleet.get_app(row["app_id"])
+            fleet._github_for_app(app).update_issue(row["repo"], int(row["github_number"]), cleaned)
+        except Exception as exc:
+            print(f"[jops] could not remove a Slack thread from GitHub issue #{row['github_number']}: {exc}")
+    return len(changed)
 
 
 def _channel_check(fleet, app_id: str, status: str, detail: str) -> None:
@@ -227,7 +254,8 @@ def _ask(thread: str) -> str:
         "Read this engineering-review thread the way the product owner would on a spot check.\n\n"
         "Decide whether the newest reply from the product's own bot did its job. "
         "The job is described in your skill. Judge this thread. Do not apply a phrase list.\n\n"
-        "Reply with one JSON object and no other text.\n"
+        "Reply with one JSON object and no other text. "
+        "Do not quote the thread, name a customer, or paste message text into the JSON.\n"
         'If the bot did the job: {"ok": true}\n'
         "If it did not: "
         '{"ok": false, "title": "short title", "what_happened": "what you saw", '

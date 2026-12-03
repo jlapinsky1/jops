@@ -92,6 +92,13 @@ class MemoryGitHub:
         self.pulls.append(pull)
         return pull
 
+    def update_issue(self, repo: str, number: int, body: str) -> dict:
+        for issue in self.issues:
+            if issue["repo"] == repo and issue["number"] == number:
+                issue["body"] = body
+                return issue
+        return {"number": number, "body": body}
+
     def merge_pull(self, repo: str, number: int) -> dict:
         self.merges.append({"repo": repo, "number": number})
         return {"merged": True, "sha": "abc123", "number": number}
@@ -141,6 +148,10 @@ class LiveGitHub:
             "title": title, "head": head, "base": base, "body": body,
         })
         return {"number": data.get("number"), "repo": repo, "title": title, "head": head, "base": base, "html_url": data.get("html_url")}
+
+    def update_issue(self, repo: str, number: int, body: str) -> dict:
+        data = self._request("PATCH", f"/repos/{repo}/issues/{number}", {"body": body})
+        return {"number": data.get("number", number), "body": body}
 
     def merge_pull(self, repo: str, number: int) -> dict:
         data = self._request("PUT", f"/repos/{repo}/pulls/{number}/merge", {"merge_method": "squash"})
@@ -815,7 +826,7 @@ class Fleet:
             )
         return {"ok": True, "target": target, "status": status}
 
-    def run_coder(self, issue_id: int) -> dict:
+    def run_coder(self, issue_id: int, private_context: str | None = None) -> dict:
         """Work a GitHub issue with the same tools the model loop uses. Deploy only after QA passes."""
         issue = self.get_issue(issue_id)
         app = self.get_app(issue["app_id"])
@@ -832,13 +843,19 @@ class Fleet:
                 self.comment_issue(issue_id, "Could not cut a branch from the remote. No edit was started.\n\n" + cut["output"][-500:])
                 return {"issue_id": issue_id, "deployed": False, "qa": {"passed": False, "output": cut["output"]}}
         if app.get("coder_edits") and (self.get_secret("ANTHROPIC_API_KEY") or self.get_secret("anthropic_api_key")):
+            private = ""
+            if private_context:
+                private = (
+                    "\n\nSlack thread for this run only. Do not copy it into a file, a commit, a comment, "
+                    "a pull request, or the issue.\n\n" + private_context[:8000]
+                )
             self.run_agent(
                 agent["id"],
-                "Fix this issue on the current branch. Read the logs and the thread before editing. "
+                "Fix this issue on the current branch. Read the logs before editing. "
                 "Choose the change that makes the next run do the job: the prompt, a skill, or the code. "
                 "Do not special-case one ticket or one sentence. "
                 "Do not commit on the default branch.\n\n"
-                f"{issue['title']}\n\n{issue.get('body') or ''}",
+                f"{issue['title']}\n\n{issue.get('body') or ''}{private}",
             )
         qa = self.run_qa(app["id"], issue_id)
         if not qa["passed"]:

@@ -64,7 +64,10 @@ def snapshot(fleet: Fleet) -> dict:
             }
             for row in conn.execute("SELECT name, instructions FROM skills ORDER BY name")
         ]
+        from fleet.watch import redact_slack_thread
         issues = [dict(row) for row in conn.execute("SELECT * FROM issues ORDER BY id DESC")]
+        for issue in issues:
+            issue["body"] = redact_slack_thread(issue.get("body") or "")
         emails = [dict(row) for row in conn.execute("SELECT * FROM emails ORDER BY id DESC")]
         qa_runs = [dict(row) for row in conn.execute("SELECT id, app_id, issue_id, passed, output FROM qa_runs ORDER BY id DESC")]
         deploys = [dict(row) for row in conn.execute("SELECT * FROM deploys ORDER BY id DESC")]

@@ -734,6 +734,24 @@ class FleetTest(unittest.TestCase):
         self.assertFalse(refused["ok"])
         self.assertIn("SLACK_BOT_TOKEN", refused["output"])
 
+    def test_a_slack_thread_is_not_kept_on_the_issue(self):
+        from fleet.watch import issue_summary, scrub_saved_threads
+        summary = issue_summary(
+            {"what_happened": "Jarvis asked the room what to do.", "what_the_job_required": "Hand off the decision."},
+            "C0CGPR02SAF",
+            "1.1",
+        )
+        self.assertNotIn("Thread:", summary)
+        self.assertNotIn("customer", summary)
+        opened = self.fleet.report_issue("rivet", "Jarvis missed", summary + "\n\nThread:\nAcme said the invoice is 4491")
+        self.assertIn("4491", opened["body"])
+        scrub_saved_threads(self.fleet)
+        stored = self.fleet.get_issue(opened["id"])["body"]
+        self.assertNotIn("4491", stored)
+        self.assertNotIn("4491", snapshot(self.fleet)["issues"][0]["body"])
+        remote = self.fleet._github_override.issues[0]["body"]
+        self.assertNotIn("4491", remote)
+
     def test_slack_watch_uses_the_reviewer_and_does_not_rejudge(self):
         from fleet.core import seed_jarvis
         from fleet.watch import watch_once

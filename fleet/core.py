@@ -69,6 +69,7 @@ class MemoryGitHub:
         self.comments = []
         self.pulls = []
         self.merges = []
+        self.deleted = []
         self._n = 0
 
     def create_issue(self, repo: str, title: str, body: str) -> dict:
@@ -108,6 +109,12 @@ class MemoryGitHub:
     def merge_pull(self, repo: str, number: int) -> dict:
         self.merges.append({"repo": repo, "number": number})
         return {"merged": True, "sha": "abc123", "number": number}
+
+    def delete_branch(self, repo: str, branch: str) -> dict:
+        if not str(branch).startswith("jops/issue-"):
+            return {"deleted": False, "error": "refused"}
+        self.deleted.append({"repo": repo, "branch": branch})
+        return {"deleted": True, "branch": branch}
 
     def list_issues(self, repo: str, state: str = "open") -> list:
         return [
@@ -187,6 +194,20 @@ class LiveGitHub:
             detail = exc.read().decode(errors="replace")[:500]
             return {"merged": False, "sha": None, "number": number, "error": f"HTTP {exc.code}: {detail}"}
         return {"merged": bool(data.get("merged")), "sha": data.get("sha"), "number": number, "error": ""}
+
+    def delete_branch(self, repo: str, branch: str) -> dict:
+        """Remove a finished fix branch. Anything other than a jops issue branch is refused."""
+        if not str(branch).startswith("jops/issue-"):
+            return {"deleted": False, "error": "refused"}
+        ref = urllib.parse.quote(branch, safe="")
+        try:
+            self._request("DELETE", f"/repos/{repo}/git/refs/heads/{ref}")
+        except urllib.error.HTTPError as exc:
+            if exc.code in {404, 422}:
+                return {"deleted": True, "branch": branch}
+            detail = exc.read().decode(errors="replace")[:300]
+            return {"deleted": False, "error": f"HTTP {exc.code}: {detail}"}
+        return {"deleted": True, "branch": branch}
 
     def list_issues(self, repo: str, state: str = "open") -> list:
         if state not in {"open", "closed", "all"}:
@@ -989,6 +1010,11 @@ class Fleet:
                 self.comment_issue(issue_id, note)
                 return {"issue_id": issue_id, "deployed": False, "qa": qa, "pull": pull}
             commit_id = merged.get("sha")
+            removed = self._github_for_app(app).delete_branch(repo, branch)
+            if not removed.get("deleted"):
+                self.comment_issue(issue_id, "The merged branch was not deleted.\n\n" + str(removed.get("error") or "")[:500])
+            if workspace:
+                drop_issue_branch(workspace, branch, base)
         deployed = self.deploy(app["id"], issue_id, commit_id)
         if not deployed["ok"]:
             self.comment_issue(issue_id, deployed["output"])
@@ -1406,6 +1432,17 @@ def bring_base_into_branch(workspace: str, branch: str, base: str, token: str | 
     if not names:
         _git(cwd, ["merge", "--abort"])
     return {"ok": False, "conflicts": names, "output": merged["output"]}
+
+
+def drop_issue_branch(workspace: str, branch: str, base: str) -> dict:
+    """Return the checkout to the default branch and remove the finished fix branch."""
+    if not str(branch).startswith("jops/issue-"):
+        return {"ok": False, "output": "refused"}
+    cwd = Path(workspace)
+    checked = _git(cwd, ["checkout", base])
+    if not checked["ok"]:
+        return checked
+    return _git(cwd, ["branch", "-D", branch])
 
 
 def cut_issue_branch(workspace: str, branch: str, base: str, token: str | None) -> dict:

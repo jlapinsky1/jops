@@ -146,6 +146,11 @@ class FleetTest(unittest.TestCase):
         result = self.fleet.run_coder(issue["id"])
         self.assertTrue(result["deployed"])
         self.assertEqual(self.fleet._github_override.merges[0]["repo"], "jlapinsky1/rivet")
+        self.assertEqual(
+            self.fleet._github_override.deleted,
+            [{"repo": "jlapinsky1/rivet", "branch": f"jops/issue-{issue['github_number']}"}],
+        )
+        self.assertFalse(self.fleet._github_override.delete_branch("jlapinsky1/rivet", "master")["deleted"])
 
     def test_tool_loop_runs_without_an_approval_prompt(self):
         workspace = Path(self.tmp.name) / "work"
@@ -903,6 +908,14 @@ class FleetTest(unittest.TestCase):
         self.assertIn("note.txt", brought["conflicts"])
         self.assertIn("note.txt", conflicted_files(str(work)))
         self.assertIn("<<<<<<<", (work / "note.txt").read_text())
+        subprocess.run(["git", "merge", "--abort"], cwd=work, check=True, capture_output=True)
+        from fleet.core import drop_issue_branch
+        dropped = drop_issue_branch(str(work), "jops/issue-121", "master")
+        self.assertTrue(dropped["ok"], dropped)
+        listed = subprocess.run(["git", "branch", "--list", "jops/issue-121"], cwd=work, check=True, capture_output=True, text=True)
+        self.assertEqual(listed.stdout.strip(), "")
+        head = subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=work, check=True, capture_output=True, text=True)
+        self.assertEqual(head.stdout.strip(), "master")
 
     def test_a_stale_base_branch_is_merged_on_the_next_try(self):
         from fleet.core import MemoryGitHub

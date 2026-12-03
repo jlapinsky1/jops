@@ -1163,12 +1163,17 @@ class FleetTest(unittest.TestCase):
         self.assertIn("422", refused["output"])
         self.assertIn("head invalid", refused["output"])
 
-    def test_the_spot_check_cannot_run_more_than_twice_a_day(self):
+    def test_the_channel_is_read_about_once_a_minute(self):
         from fleet.watch import watch_seconds
-        self.assertEqual(watch_seconds(), 12 * 60 * 60)
-        os.environ["JOPS_SLACK_WATCH_SECONDS"] = "60"
+        self.assertEqual(watch_seconds(), 60)
+        os.environ["JOPS_SLACK_WATCH_SECONDS"] = "10"
         try:
-            self.assertEqual(watch_seconds(), 12 * 60 * 60)
+            self.assertEqual(watch_seconds(), 30)
+        finally:
+            os.environ.pop("JOPS_SLACK_WATCH_SECONDS", None)
+        os.environ["JOPS_SLACK_WATCH_SECONDS"] = "43200"
+        try:
+            self.assertEqual(watch_seconds(), 60)
         finally:
             os.environ.pop("JOPS_SLACK_WATCH_SECONDS", None)
 

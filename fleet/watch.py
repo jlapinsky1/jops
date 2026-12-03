@@ -1,9 +1,10 @@
 """Read a product's Slack channel and let the reviewer decide.
 
-This is the spot check. It does not look for particular sentences. A new reply
-from that product's bot is handed to the reviewer with the thread, and the
-reviewer says whether the bot did its job. A miss becomes an issue the coder
-works: prompt, skill, or code, whichever the coder judges will fix the job.
+The channel is read about once a minute. A new reply from that product's bot
+is handed to the reviewer with the thread, and the reviewer says whether the
+bot did its job. A quiet minute does not call the model. A miss becomes an
+issue the coder works: prompt, skill, or code, whichever the coder judges
+will fix the job.
 """
 
 from __future__ import annotations
@@ -18,16 +19,17 @@ import urllib.request
 
 _lock = threading.Lock()
 _started = False
-# Twice a day. A faster setting is ignored.
-WATCH_FLOOR_SECONDS = 12 * 60 * 60
+# About once a minute. Faster than 30 seconds is ignored so Slack is not polled in a tight loop.
+WATCH_SECONDS = 60
+WATCH_FLOOR_SECONDS = 30
 
 
 def watch_seconds() -> int:
     try:
-        requested = int(os.environ.get("JOPS_SLACK_WATCH_SECONDS") or WATCH_FLOOR_SECONDS)
+        requested = int(os.environ.get("JOPS_SLACK_WATCH_SECONDS") or WATCH_SECONDS)
     except ValueError:
-        requested = WATCH_FLOOR_SECONDS
-    return max(requested, WATCH_FLOOR_SECONDS)
+        requested = WATCH_SECONDS
+    return min(max(requested, WATCH_FLOOR_SECONDS), WATCH_SECONDS)
 
 
 def start_slack_watch(fleet) -> None:
@@ -104,7 +106,7 @@ def _watch(fleet, *, work: bool, fetch, judge, bot_user: str | None) -> list[dic
             continue
         if fetch is None and not cursor:
             _set_cursor(fleet, app["id"], channel, new_cursor)
-            _channel_check(fleet, app["id"], "ok", "Watching from this hour forward. Older messages were left alone.")
+            _channel_check(fleet, app["id"], "ok", "Watching from now. Older messages were left alone.")
             continue
         _channel_check(fleet, app["id"], "ok", "The engineering channel was read.")
         seen = _seen(fleet, app["id"], channel)
@@ -279,7 +281,7 @@ def _fetch_new(token: str, channel: str, cursor: str | None) -> tuple[list[list[
     """Read only what moved after the cursor. The first call stores the cursor and returns nothing."""
     if not cursor:
         return [], f"{time.time():.6f}"
-    history = _slack(token, "conversations.history", {"channel": channel, "limit": "20"})
+    history = _slack(token, "conversations.history", {"channel": channel, "oldest": cursor, "limit": "100"})
     if not history.get("ok"):
         raise RuntimeError(history.get("error") or "conversations.history failed")
     threads = []

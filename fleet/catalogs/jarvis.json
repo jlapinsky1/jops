@@ -10,7 +10,7 @@
   "slack_channel": "C0CGPR02SAF",
   "slack_alert_channel": "C0A8KF5G4CC",
   "coder_edits": true,
-  "suite_command": "python3 -m pytest jarvis-backend/tests/test_slack_identity.py -q",
+  "suite_command": "PYTHONPATH=jarvis-backend python3 -m pytest jarvis-backend/tests/test_slack_identity.py -q",
   "suite_cwd": ".",
   "steps": [
     {"workflow": "operations", "step": "job_failed", "owner": "tasks", "failure": "A scheduled job crashed. The traceback was posted for a person to notice. Fix the code and deploy."},

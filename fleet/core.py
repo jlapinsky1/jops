@@ -87,6 +87,9 @@ class MemoryGitHub:
         return {"number": number, "state": "closed"}
 
     def open_pull(self, repo: str, title: str, head: str, base: str, body: str) -> dict:
+        for pull in self.pulls:
+            if pull["repo"] == repo and pull["head"] == head:
+                return pull
         self._n += 1
         pull = {"number": self._n, "repo": repo, "title": title, "head": head, "base": base, "body": body}
         self.pulls.append(pull)
@@ -144,6 +147,20 @@ class LiveGitHub:
         return {"number": number, "state": "closed"}
 
     def open_pull(self, repo: str, title: str, head: str, base: str, body: str) -> dict:
+        owner = repo.split("/", 1)[0]
+        head_ref = urllib.parse.quote(f"{owner}:{head}", safe=":")
+        existing = self._request("GET", f"/repos/{repo}/pulls?state=open&head={head_ref}")
+        if isinstance(existing, list):
+            for row in existing:
+                if (row.get("head") or {}).get("ref") == head:
+                    return {
+                        "number": row.get("number"),
+                        "repo": repo,
+                        "title": row.get("title") or title,
+                        "head": head,
+                        "base": base,
+                        "html_url": row.get("html_url"),
+                    }
         data = self._request("POST", f"/repos/{repo}/pulls", {
             "title": title, "head": head, "base": base, "body": body,
         })
@@ -896,6 +913,30 @@ class Fleet:
         self.comment_issue(issue_id, f"QA passed and the deploy finished. {link}")
         self.set_stage(issue_id, "closed")
         return {"issue_id": issue_id, "deployed": True, "qa": qa, "pull": pull}
+
+
+def resume_pytest_blocked(fleet: Fleet) -> list[dict]:
+    """Run the coder again for issues that stopped because pytest was not installed."""
+    pending = []
+    with fleet._conn() as conn:
+        rows = conn.execute("SELECT id FROM issues WHERE stage='in_progress' ORDER BY id").fetchall()
+        for row in rows:
+            qa = conn.execute(
+                "SELECT passed, output FROM qa_runs WHERE issue_id=? ORDER BY id DESC LIMIT 1",
+                (row["id"],),
+            ).fetchone()
+            if qa and not qa["passed"] and "No module named pytest" in (qa["output"] or ""):
+                pending.append(row["id"])
+    results = []
+    for issue_id in pending:
+        print(f"[jops] resuming issue {issue_id} now that QA can run")
+        try:
+            fleet.comment_issue(issue_id, "QA can run now. Starting this issue again.")
+            results.append(fleet.run_coder(issue_id))
+        except Exception as exc:
+            print(f"[jops] resume of issue {issue_id} failed: {exc}")
+            results.append({"issue_id": issue_id, "deployed": False, "error": str(exc)})
+    return results
 
 
 def _scrub_text(message: dict, scrub) -> None:

@@ -717,6 +717,8 @@ class FleetTest(unittest.TestCase):
         app = self.fleet.get_app("jarvis")
         self.assertEqual(app["coder_agent"], "jarvis-coder")
         self.assertEqual(self.fleet.get_agent("jarvis-reviewer")["tools"], ["logs", "slack"])
+        self.assertIn("PYTHONPATH=jarvis-backend", app["suite_command"])
+        self.assertIn("python3 -m pytest", app["suite_command"])
         self.fleet.put_secret("RENDER_SERVICE", "srv_rivet")
         self.fleet.put_secret("SLACK_USER_TOKEN", "xoxp-jonathan")
         self.assertEqual(render_service_id(self.fleet, app), "")
@@ -751,6 +753,37 @@ class FleetTest(unittest.TestCase):
         self.assertNotIn("4491", snapshot(self.fleet)["issues"][0]["body"])
         remote = self.fleet._github_override.issues[0]["body"]
         self.assertNotIn("4491", remote)
+
+    def test_an_existing_pull_is_reused_and_a_pytest_blocker_resumes(self):
+        from fleet.core import MemoryGitHub, resume_pytest_blocked
+        github = MemoryGitHub()
+        first = github.open_pull("jlapinsky1/Jarvis", "Fix", "jops/issue-123", "master", "body")
+        second = github.open_pull("jlapinsky1/Jarvis", "Fix again", "jops/issue-123", "master", "body")
+        self.assertEqual(second["number"], first["number"])
+        self.assertEqual(len(github.pulls), 1)
+        app = self.fleet.get_app("rivet")
+        app["suite_command"] = "python3 -c 'import sys; sys.exit(0)'"
+        app["suite_cwd"] = self.tmp.name
+        app["checkout"] = None
+        app["coder_edits"] = False
+        self.fleet.save_app(app)
+        issue = self.fleet.report_issue("rivet", "Jarvis missed", "review")
+        self.fleet.set_stage(issue["id"], "in_progress")
+        with self.fleet._conn() as conn:
+            conn.execute(
+                "INSERT INTO qa_runs(app_id, issue_id, passed, output) VALUES(?,?,?,?)",
+                ("rivet", issue["id"], 0, "/opt/render/project/src/.venv/bin/python3: No module named pytest"),
+            )
+        other = self.fleet.report_issue("rivet", "A real failure", "review")
+        self.fleet.set_stage(other["id"], "in_progress")
+        with self.fleet._conn() as conn:
+            conn.execute(
+                "INSERT INTO qa_runs(app_id, issue_id, passed, output) VALUES(?,?,?,?)",
+                ("rivet", other["id"], 0, "AssertionError"),
+            )
+        resume_pytest_blocked(self.fleet)
+        self.assertEqual(self.fleet.get_issue(issue["id"])["stage"], "closed")
+        self.assertEqual(self.fleet.get_issue(other["id"])["stage"], "in_progress")
 
     def test_slack_watch_uses_the_reviewer_and_does_not_rejudge(self):
         from fleet.core import seed_jarvis

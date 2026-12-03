@@ -21,10 +21,14 @@ def breakdown(fleet, app_id: str, workflow: str | None = None, step: str | None 
     notes: list[str] = []
     blocked = False
     text = ""
+    from fleet.credentials import render_service_id
     from fleet.vault import platform_secret
+    sources = set(app.get("log_sources") or [])
     netlify = platform_secret(fleet, "netlify_token")
     site = app.get("deploy_site")
-    if not site:
+    if "netlify" not in sources and app.get("deploy_target") != "netlify" and not site:
+        site = None
+    elif not site:
         notes.append("Netlify logs need deploy_site on the app.")
         blocked = True
     elif not netlify:
@@ -40,9 +44,12 @@ def breakdown(fleet, app_id: str, workflow: str | None = None, step: str | None 
             _remember(fleet, app["id"], "netlify", failed, note or "Netlify refused the token.")
             blocked = True
     render_token = platform_secret(fleet, "render_token")
-    service = app.get("render_service") or platform_secret(fleet, "render_service")
-    if not service:
-        notes.append("Render logs were not read: RENDER_SERVICE is not stored.")
+    service = render_service_id(fleet, app) if ("render" in sources or app.get("deploy_target") == "render" or app.get("render_service_secret")) else ""
+    secret_name = (app.get("render_service_secret") or "RENDER_SERVICE").strip()
+    if "render" not in sources and app.get("deploy_target") != "render" and not app.get("render_service_secret"):
+        service = ""
+    elif not service:
+        notes.append(f"Render logs were not read: {secret_name} is not stored.")
         _remember(fleet, app["id"], "render", "missing", notes[-1])
         blocked = True
     elif not render_token:

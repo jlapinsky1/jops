@@ -102,6 +102,26 @@ def _fresh(fleet, jobs: list[dict]) -> bool:
     return True
 
 
+def render_service_id(fleet, app: dict) -> str:
+    """The Render service for this product. A named secret does not fall through to Rivet's id."""
+    secret_name = (app.get("render_service_secret") or "").strip()
+    if secret_name:
+        return platform_secret(fleet, secret_name) or ""
+    named = (app.get("render_service") or "").strip()
+    if named:
+        return named
+    return platform_secret(fleet, "render_service") or ""
+
+
+def _watches(app: dict, source: str) -> bool:
+    sources = app.get("log_sources") or []
+    if source in sources:
+        return True
+    if source == "netlify":
+        return app.get("deploy_target") == "netlify" or bool(app.get("deploy_site"))
+    return app.get("deploy_target") == "render" or bool(app.get("render_service") or app.get("render_service_secret"))
+
+
 def _jobs(fleet) -> list[dict]:
     jobs = [
         {"name": "anthropic", "title": "Claude", "probe": "anthropic", "fleet": fleet},
@@ -112,9 +132,13 @@ def _jobs(fleet) -> list[dict]:
     for app in apps:
         app_id = app.get("id") or app.get("app_id")
         label = app.get("name") or app_id
-        jobs.append({"name": f"netlify:{app_id}", "title": f"{label} Netlify logs", "probe": "netlify", "app": app, "fleet": fleet})
-        jobs.append({"name": f"render:{app_id}", "title": f"{label} Render logs", "probe": "render", "app": app, "fleet": fleet})
+        if _watches(app, "netlify"):
+            jobs.append({"name": f"netlify:{app_id}", "title": f"{label} Netlify logs", "probe": "netlify", "app": app, "fleet": fleet})
+        if _watches(app, "render"):
+            jobs.append({"name": f"render:{app_id}", "title": f"{label} Render logs", "probe": "render", "app": app, "fleet": fleet})
         jobs.append({"name": f"github:{app_id}", "title": f"{label} GitHub", "probe": "github", "app": app, "fleet": fleet})
+        if app.get("slack_channel"):
+            jobs.append({"name": f"slack:{app_id}", "title": f"{label} Slack", "probe": "slack", "app": app, "fleet": fleet})
     return jobs
 
 
@@ -140,6 +164,8 @@ def _probe(job: dict) -> tuple[str, str]:
         return _render(fleet, app)
     if kind == "github":
         return _github(fleet, app)
+    if kind == "slack":
+        return _slack(fleet)
     return "unreachable", "No check is defined for this credential."
 
 
@@ -172,9 +198,10 @@ def _netlify(fleet, app: dict) -> tuple[str, str]:
 
 def _render(fleet, app: dict) -> tuple[str, str]:
     token = platform_secret(fleet, "render_token")
-    service = app.get("render_service") or platform_secret(fleet, "render_service")
+    service = render_service_id(fleet, app)
+    secret_name = (app.get("render_service_secret") or "RENDER_SERVICE").strip()
     if not service:
-        return "missing", "RENDER_SERVICE is not stored. JOPS has no Render service id to read."
+        return "missing", f"{secret_name} is not stored. JOPS has no Render service id to read."
     if not token:
         return "missing", "RENDER_TOKEN is not stored. JOPS cannot read Render logs."
     status, _body = _request(
@@ -189,6 +216,42 @@ def _render(fleet, app: dict) -> tuple[str, str]:
     if kind == "rejected":
         return kind, f"Render rejected RENDER_TOKEN (HTTP {status}). Render logs are not being read."
     return kind, f"Render could not be reached (HTTP {status}). Render logs were not read."
+
+
+JONATHAN_SLACK_ID = "U03NSET26AG"
+
+
+def slack_bot_token(fleet) -> str:
+    """The Jarvis bot token. Jonathan's user token is never a send or read credential."""
+    personal = fleet.get_secret("SLACK_USER_TOKEN") or fleet.get_secret("slack_user_token")
+    token = platform_secret(fleet, "SLACK_BOT_TOKEN") or ""
+    if not token or token == personal:
+        return ""
+    return token
+
+
+def _slack(fleet) -> tuple[str, str]:
+    token = slack_bot_token(fleet)
+    if not token:
+        return "missing", "SLACK_BOT_TOKEN is not stored. JOPS will not read Slack with Jonathan's user token."
+    status, body = _request(
+        "https://slack.com/api/auth.test",
+        {"Authorization": f"Bearer {token}"},
+    )
+    if status != 200:
+        kind = classify_http(status)
+        if kind == "rejected":
+            return kind, f"Slack rejected SLACK_BOT_TOKEN (HTTP {status})."
+        return kind, f"Slack could not be reached (HTTP {status})."
+    try:
+        payload = json.loads(body) if body else {}
+    except json.JSONDecodeError:
+        payload = {}
+    if payload.get("user_id") == JONATHAN_SLACK_ID:
+        return "rejected", "SLACK_BOT_TOKEN authenticates as Jonathan Lapinsky. Store the Jarvis bot token."
+    if payload.get("ok") is False:
+        return "rejected", f"Slack rejected SLACK_BOT_TOKEN ({payload.get('error') or 'auth.test'})."
+    return "ok", "Slack accepted the Jarvis bot token."
 
 
 def _github(fleet, app: dict) -> tuple[str, str]:
@@ -244,9 +307,9 @@ def _request(url: str, headers: dict) -> tuple[int, str]:
     req = urllib.request.Request(url, headers={**headers, "User-Agent": "JOPS"})
     try:
         with urllib.request.urlopen(req, timeout=8) as resp:
-            return resp.status, ""
+            return resp.status, resp.read().decode()[:2000]
     except urllib.error.HTTPError as exc:
-        return exc.code, ""
+        return exc.code, exc.read().decode()[:2000]
     except urllib.error.URLError:
         return 0, ""
 

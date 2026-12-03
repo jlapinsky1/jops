@@ -384,6 +384,44 @@ register(
     ],
     _agent_manager,
 )
+def _slack(fleet, tool_input: dict, agent: dict) -> dict:
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+    from fleet.credentials import slack_bot_token
+    app = fleet.get_app(agent["app_id"])
+    token = slack_bot_token(fleet)
+    if not token:
+        return {"ok": False, "output": "Store the Jarvis bot token as SLACK_BOT_TOKEN. Jonathan's user token is not read."}
+    channel = (tool_input.get("channel") or app.get("slack_channel") or "").strip()
+    if not channel:
+        return {"ok": False, "output": "This product has no Slack channel."}
+    thread = (tool_input.get("thread_ts") or "").strip()
+    limit = min(int(tool_input.get("limit") or 20), 100)
+    query = {"channel": channel, "limit": str(limit)}
+    method = "conversations.history"
+    if thread:
+        method = "conversations.replies"
+        query["ts"] = thread
+    url = "https://slack.com/api/" + method + "?" + urllib.parse.urlencode(query)
+    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}", "User-Agent": "JOPS"})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            payload = json.loads(resp.read().decode())
+    except urllib.error.HTTPError as exc:
+        return {"ok": False, "output": f"Slack returned HTTP {exc.code}."}
+    except urllib.error.URLError as exc:
+        return {"ok": False, "output": f"Slack could not be reached. {exc.reason}"}
+    if not payload.get("ok"):
+        return {"ok": False, "output": f"Slack refused the read ({payload.get('error') or 'unknown'})."}
+    lines = []
+    for message in payload.get("messages") or []:
+        text = (message.get("text") or "").replace(token, "[redacted]")
+        who = message.get("user") or message.get("bot_id") or "unknown"
+        lines.append(f"{who} {message.get('ts') or ''}: {text}")
+    return {"ok": True, "output": "\n".join(lines), "channel": channel}
+
+
 register(
     "execute_sql",
     "Run one read-only SQL query against the app database. SUPABASE_DB_URL stays in Settings. Writes are refused. PostgreSQL is opened read-only.",
@@ -392,4 +430,14 @@ register(
         Parameter("max_rows", "integer", False, "Rows to return. Default 10. Maximum 1000."),
     ],
     _execute_sql,
+)
+register(
+    "slack",
+    "Read a Slack channel or thread as the Jarvis bot. Jonathan's user token is never used. Defaults to this product's engineering channel.",
+    [
+        Parameter("channel", "string", False, "Channel id. Defaults to the product slack_channel."),
+        Parameter("thread_ts", "string", False, "Thread timestamp. When set, the tool reads that thread."),
+        Parameter("limit", "integer", False, "Messages to return. Default 20. Maximum 100."),
+    ],
+    _slack,
 )

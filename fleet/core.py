@@ -769,7 +769,8 @@ class Fleet:
                 )
         elif target == "render":
             token = platform_secret(self, "render_token")
-            service = app.get("deploy_service")
+            from fleet.credentials import render_service_id
+            service = app.get("deploy_service") or render_service_id(self, app)
             if token and service:
                 status = _post_json(
                     f"https://api.render.com/v1/services/{service}/deploys",
@@ -799,6 +800,13 @@ class Fleet:
             if not cut["ok"]:
                 self.comment_issue(issue_id, "Could not cut a branch from the remote. No edit was started.\n\n" + cut["output"][-500:])
                 return {"issue_id": issue_id, "deployed": False, "qa": {"passed": False, "output": cut["output"]}}
+        if app.get("coder_edits") and (self.get_secret("ANTHROPIC_API_KEY") or self.get_secret("anthropic_api_key")):
+            self.run_agent(
+                agent["id"],
+                "Fix this issue on the current branch. Read the logs before editing. "
+                "Do not commit on the default branch.\n\n"
+                f"{issue['title']}\n\n{issue.get('body') or ''}",
+            )
         qa = self.run_qa(app["id"], issue_id)
         if not qa["passed"]:
             self.comment_issue(issue_id, "QA failed. Deploy was not run.\n\n" + qa["output"][-2000:])
@@ -928,11 +936,51 @@ def seed_rivet(fleet: Fleet, catalog_path: Path, skills_dir: Path, checkout: str
         "tools": ["bash", "file_editor", "qa", "deploy", "github_issue", "logs", "execute_sql"],
     })
     for name in ("alert", "qa", "code", "deploy", "skill-creator", "database-read", "agent-creator"):
-        folder = skills_dir / name
-        path = folder / "SKILL.md"
-        if path.exists():
-            fleet.save_skill(name, path.read_text())
-            _seed_skill_files(fleet, folder, name)
+        _save_skill_folder(fleet, skills_dir, name)
+
+
+def seed_jarvis(fleet: Fleet, catalog_path: Path, skills_dir: Path) -> None:
+    catalog = json.loads(catalog_path.read_text())
+    catalog["id"] = catalog.get("id") or catalog["app_id"]
+    catalog["coder_agent"] = "jarvis-coder"
+    catalog["qa_agent"] = "jarvis-reviewer"
+    catalog["github_repo"] = _repo_from_remote(catalog["git_remote"])
+    fleet.save_app(catalog)
+    fleet.save_agent({
+        "id": "jarvis-reviewer",
+        "app_id": "jarvis",
+        "display_name": "Jarvis Reviewer",
+        "description": "Read the engineering channel and the job logs. Flag a reply that stalls a ticket.",
+        "department": "General",
+        "model": "claude-sonnet-4-5",
+        "temperature": 0.7,
+        "max_tokens": 2048,
+        "instructions": "Read the Slack thread and the Render log. Open or comment on an issue when Jarvis is introducing itself, asking what is up, talking to another agent, or asking Jonathan to sign in again. Do not deploy.",
+        "skills": ["jarvis-behavior"],
+        "tools": ["logs", "slack", "github_issue"],
+    })
+    fleet.save_agent({
+        "id": "jarvis-coder",
+        "app_id": "jarvis",
+        "display_name": "Jarvis Coder",
+        "description": "Fix a Jarvis job crash or a bad Slack reply on a branch, then deploy after QA.",
+        "department": "General",
+        "model": "claude-sonnet-4-5",
+        "temperature": 0.7,
+        "max_tokens": 2048,
+        "instructions": "Fix the issue on a branch. Read the Render log and the Slack thread first. A channel reply tags the person who can finish the ticket. A job traceback is a code fix. Deploy only after QA passes. Never commit on the default branch.",
+        "skills": ["code", "jarvis-behavior", "deploy"],
+        "tools": ["bash", "file_editor", "qa", "deploy", "github_issue", "logs", "slack"],
+    })
+    _save_skill_folder(fleet, skills_dir, "jarvis-behavior")
+
+
+def _save_skill_folder(fleet: Fleet, skills_dir: Path, name: str) -> None:
+    folder = skills_dir / name
+    path = folder / "SKILL.md"
+    if path.exists():
+        fleet.save_skill(name, path.read_text())
+        _seed_skill_files(fleet, folder, name)
 
 
 def _git(cwd: Path, args: list[str], token: str | None = None, timeout: int = 120) -> dict:

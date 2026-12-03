@@ -228,7 +228,7 @@ def create_app(fleet: Fleet) -> FastAPI:
             saved = upsert_variable(fleet, (body.get("key") or "").strip(), body.get("value") or "")
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
-        if saved["key"] in {"ANTHROPIC_API_KEY", "SUPABASE_DB_URL", "GITHUB_TOKEN", "NETLIFY_TOKEN", "RENDER_TOKEN", "RENDER_SERVICE"}:
+        if saved["key"] in {"ANTHROPIC_API_KEY", "SUPABASE_DB_URL", "GITHUB_TOKEN", "NETLIFY_TOKEN", "RENDER_TOKEN", "RENDER_SERVICE", "JARVIS_RENDER_SERVICE", "SLACK_BOT_TOKEN"}:
             from fleet.credentials import refresh
             refresh(fleet, force=True)
         return {"key": saved["key"], "conflict_warning": saved["conflict_warning"]}
@@ -375,10 +375,14 @@ def build_default_app() -> FastAPI:
     token = __import__("os").environ.get("JOPS_INTAKE_TOKEN")
     if token:
         fleet.put_secret("intake_token", token)
-    catalog = root / "fleet" / "catalogs" / "rivet.json"
-    if catalog.exists():
-        from fleet.core import seed_rivet
-        seed_rivet(fleet, catalog, root / "skills")
-        from fleet.core import sync_production_checkout
+    from fleet.core import seed_jarvis, seed_rivet, sync_production_checkout
+    skills = root / "skills"
+    rivet = root / "fleet" / "catalogs" / "rivet.json"
+    jarvis = root / "fleet" / "catalogs" / "jarvis.json"
+    if rivet.exists():
+        seed_rivet(fleet, rivet, skills)
         sync_production_checkout(fleet, "rivet", data / "checkouts")
+    if jarvis.exists():
+        seed_jarvis(fleet, jarvis, skills)
+        sync_production_checkout(fleet, "jarvis", data / "checkouts")
     return create_app(fleet)

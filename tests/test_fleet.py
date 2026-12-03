@@ -394,7 +394,7 @@ class FleetTest(unittest.TestCase):
 
     def test_tools_come_from_one_registry(self):
         from fleet.tools import catalog, names, schemas_for
-        self.assertEqual(names(), ("bash", "file_editor", "qa", "deploy", "github_issue", "logs", "agent_manager", "execute_sql"))
+        self.assertEqual(names(), ("bash", "file_editor", "qa", "deploy", "github_issue", "logs", "agent_manager", "execute_sql", "slack"))
         offered = schemas_for({"qa", "bash"})
         self.assertEqual([item["name"] for item in offered], ["bash", "qa"])
         self.assertIn("description", offered[0]["input_schema"]["properties"]["command"])
@@ -649,6 +649,31 @@ class FleetTest(unittest.TestCase):
         }, coder)
         self.assertFalse(refused["ok"])
         self.assertIn("skill-creator", refused["output"])
+
+    def test_jarvis_is_a_second_product_and_does_not_use_rivet_render(self):
+        from fleet.core import seed_jarvis
+        from fleet.credentials import render_service_id, slack_bot_token
+        root = Path(__file__).resolve().parents[1]
+        seed_jarvis(self.fleet, root / "fleet" / "catalogs" / "jarvis.json", root / "skills")
+        app = self.fleet.get_app("jarvis")
+        self.assertEqual(app["coder_agent"], "jarvis-coder")
+        self.assertEqual(self.fleet.get_agent("jarvis-reviewer")["tools"], ["logs", "slack", "github_issue"])
+        self.fleet.put_secret("RENDER_SERVICE", "srv_rivet")
+        self.fleet.put_secret("SLACK_USER_TOKEN", "xoxp-jonathan")
+        self.assertEqual(render_service_id(self.fleet, app), "")
+        self.assertEqual(slack_bot_token(self.fleet), "")
+        opened = self.fleet.ingest_log({
+            "app_id": "jarvis",
+            "workflow": "operations",
+            "step": "job_failed",
+            "outcome": "failed",
+            "error": "sync_team2_queue_to_board() got an unexpected keyword argument",
+        })
+        self.assertTrue(opened["opened"])
+        self.assertIn("job_failed", opened["issue"]["title"])
+        refused = self.fleet.execute_tool("slack", {}, self.fleet.get_agent("jarvis-reviewer"))
+        self.assertFalse(refused["ok"])
+        self.assertIn("SLACK_BOT_TOKEN", refused["output"])
 
     def test_forced_credential_refresh_runs_again(self):
         from fleet import credentials

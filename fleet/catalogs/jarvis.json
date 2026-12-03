@@ -1,0 +1,19 @@
+{
+  "app_id": "jarvis",
+  "name": "Jarvis",
+  "git_remote": "https://github.com/jlapinsky1/Jarvis",
+  "default_branch": "master",
+  "deploy_target": "render",
+  "render_service_secret": "JARVIS_RENDER_SERVICE",
+  "log_sources": ["render"],
+  "slack_channel": "C0CGPR02SAF",
+  "slack_alert_channel": "C0A8KF5G4CC",
+  "coder_edits": true,
+  "suite_command": "python3 -m pytest jarvis-backend/tests/test_slack_identity.py -q",
+  "suite_cwd": ".",
+  "steps": [
+    {"workflow": "operations", "step": "job_failed", "owner": "tasks", "failure": "A scheduled job crashed. The traceback was posted for a person to notice. Fix the code and deploy."},
+    {"workflow": "slack_review", "step": "thread_reply", "owner": "app", "failure": "Jarvis replied in the engineering review channel by introducing itself, asking what is up, or talking to another agent instead of the person who can finish the ticket."},
+    {"workflow": "slack_dm", "step": "auth_blocked", "owner": "slack_dm", "failure": "Jarvis asked Jonathan to re-authenticate instead of finishing the draft or the job."}
+  ]
+}

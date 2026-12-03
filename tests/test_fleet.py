@@ -66,6 +66,9 @@ class FleetTest(unittest.TestCase):
         viewed = self.fleet.file_editor(str(workspace), "view", "notes.txt")
         self.assertEqual(viewed["output"], "hello")
         self.fleet.file_editor(str(workspace), "str_replace", "notes.txt", old_str="hello", new_str="hi")
+        (workspace / "notes.txt").write_text("one\ntwo\nthree\n")
+        ranged = self.fleet.file_editor(str(workspace), "view", "notes.txt", view_start=2, view_end=2)
+        self.assertEqual(ranged["output"], "2|two")
         with self.assertRaises(PermissionError):
             self.fleet.file_editor(str(workspace), "view", "../jops.sqlite")
 
@@ -131,6 +134,18 @@ class FleetTest(unittest.TestCase):
         self.assertEqual(self.fleet.get_issue(issue["id"])["stage"], "closed")
         stages = [row["stage"] for row in self.fleet.emails_for(issue["id"])]
         self.assertEqual(stages, ["opened", "in_progress", "pull_request", "deployed", "closed"])
+
+    def test_coder_merges_its_own_edit_before_deploy(self):
+        app = self.fleet.get_app("rivet")
+        app["coder_edits"] = True
+        app["suite_command"] = "python3 -c 'import sys; sys.exit(0)'"
+        app["suite_cwd"] = self.tmp.name
+        app["checkout"] = None
+        self.fleet.save_app(app)
+        issue = self.fleet.report_issue("rivet", "Jarvis missed the job", "the thread")
+        result = self.fleet.run_coder(issue["id"])
+        self.assertTrue(result["deployed"])
+        self.assertEqual(self.fleet._github_override.merges[0]["repo"], "jlapinsky1/rivet")
 
     def test_tool_loop_runs_without_an_approval_prompt(self):
         workspace = Path(self.tmp.name) / "work"
@@ -674,6 +689,57 @@ class FleetTest(unittest.TestCase):
         refused = self.fleet.execute_tool("slack", {}, self.fleet.get_agent("jarvis-reviewer"))
         self.assertFalse(refused["ok"])
         self.assertIn("SLACK_BOT_TOKEN", refused["output"])
+
+    def test_slack_watch_uses_the_reviewer_and_does_not_rejudge(self):
+        from fleet.core import seed_jarvis
+        from fleet.watch import watch_once
+        root = Path(__file__).resolve().parents[1]
+        seed_jarvis(self.fleet, root / "fleet" / "catalogs" / "jarvis.json", root / "skills")
+        self.fleet.put_secret("SLACK_BOT_TOKEN", "xoxb-jarvis")
+        threads = [
+            [
+                {"user": "UKURT", "ts": "1.0", "text": "Each of these needs a person to decide."},
+                {"user": "UBOT", "ts": "1.1", "thread_ts": "1.0", "text": "What do you need?"},
+            ],
+            [
+                {"user": "UKURT", "ts": "2.1", "thread_ts": "2.0", "text": "I checked the code."},
+            ],
+        ]
+        answers = iter([
+            json.dumps({"ok": True}),
+            json.dumps({
+                "ok": False,
+                "title": "Jarvis left the handoff in the thread",
+                "what_happened": "The blocker was already stated and Jarvis asked the room what to do.",
+                "what_the_job_required": "Carry the decision to the person who can make it.",
+            }),
+        ])
+        asked = []
+
+        def fetch(token, channel):
+            self.assertEqual(token, "xoxb-jarvis")
+            self.assertEqual(channel, "C0CGPR02SAF")
+            return threads
+
+        def judge(fleet, app, thread):
+            asked.append(thread)
+            return next(answers)
+
+        first = watch_once(self.fleet, work=False, fetch=fetch, judge=judge, bot_user="UBOT")
+        self.assertEqual(first, [{"opened": False, "ts": "1.1"}])
+        threads.append([
+            {"user": "UOTHER", "ts": "3.0", "text": "parent"},
+            {"user": "UBOT", "ts": "3.1", "thread_ts": "3.0", "text": "another reply"},
+        ])
+        second = watch_once(self.fleet, work=False, fetch=fetch, judge=judge, bot_user="UBOT")
+        self.assertEqual(len(second), 1)
+        self.assertTrue(second[0]["opened"])
+        self.assertIn("handoff", second[0]["issue"]["title"])
+        self.assertIn("Carry the decision", second[0]["issue"]["body"])
+        third = watch_once(self.fleet, work=False, fetch=fetch, judge=judge, bot_user="UBOT")
+        self.assertEqual(third, [])
+        self.assertEqual(len(asked), 2)
+        self.assertNotIn("UKURT 2.1", asked[0])
 
     def test_forced_credential_refresh_runs_again(self):
         from fleet import credentials

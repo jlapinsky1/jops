@@ -65,6 +65,7 @@ class MemoryGitHub:
         self.issues = []
         self.comments = []
         self.pulls = []
+        self.merges = []
         self._n = 0
 
     def create_issue(self, repo: str, title: str, body: str) -> dict:
@@ -90,6 +91,10 @@ class MemoryGitHub:
         pull = {"number": self._n, "repo": repo, "title": title, "head": head, "base": base, "body": body}
         self.pulls.append(pull)
         return pull
+
+    def merge_pull(self, repo: str, number: int) -> dict:
+        self.merges.append({"repo": repo, "number": number})
+        return {"merged": True, "sha": "abc123", "number": number}
 
     def list_issues(self, repo: str, state: str = "open") -> list:
         return [
@@ -136,6 +141,10 @@ class LiveGitHub:
             "title": title, "head": head, "base": base, "body": body,
         })
         return {"number": data.get("number"), "repo": repo, "title": title, "head": head, "base": base, "html_url": data.get("html_url")}
+
+    def merge_pull(self, repo: str, number: int) -> dict:
+        data = self._request("PUT", f"/repos/{repo}/pulls/{number}/merge", {"merge_method": "squash"})
+        return {"merged": bool(data.get("merged")), "sha": data.get("sha"), "number": number}
 
     def list_issues(self, repo: str, state: str = "open") -> list:
         if state not in {"open", "closed", "all"}:
@@ -282,6 +291,13 @@ class Fleet:
                   body TEXT NOT NULL,
                   detail TEXT NOT NULL,
                   session_id INTEGER
+                );
+                CREATE TABLE IF NOT EXISTS slack_seen (
+                  app_id TEXT NOT NULL,
+                  channel TEXT NOT NULL,
+                  ts TEXT NOT NULL,
+                  verdict TEXT NOT NULL,
+                  PRIMARY KEY (app_id, channel, ts)
                 );
                 """
             )
@@ -546,7 +562,15 @@ class Fleet:
             if target.is_dir():
                 names = sorted(p.name for p in target.iterdir() if not p.name.startswith("."))
                 return {"ok": True, "output": "\n".join(names)}
-            return {"ok": True, "output": target.read_text()}
+            text = target.read_text()
+            start = kwargs.get("view_start")
+            end = kwargs.get("view_end")
+            if start or end:
+                lines = text.splitlines()
+                lo = max(int(start or 1), 1)
+                hi = min(int(end or len(lines)), len(lines))
+                return {"ok": True, "output": "\n".join(f"{n}|{lines[n - 1]}" for n in range(lo, hi + 1))}
+            return {"ok": True, "output": text}
         if command == "create":
             if target.exists():
                 raise FileExistsError(str(target))
@@ -750,7 +774,7 @@ class Fleet:
             ).fetchone()
         return bool(row and row["passed"])
 
-    def deploy(self, app_id: str, issue_id: int) -> dict:
+    def deploy(self, app_id: str, issue_id: int, commit_id: str | None = None) -> dict:
         if not self.latest_qa_passed(app_id, issue_id):
             return {"ok": False, "output": "Deploy blocked until QA passes for this issue."}
         from fleet.vault import platform_secret
@@ -772,10 +796,13 @@ class Fleet:
             from fleet.credentials import render_service_id
             service = app.get("deploy_service") or render_service_id(self, app)
             if token and service:
+                payload = {"clearCache": "do_not_clear"}
+                if commit_id:
+                    payload["commitId"] = commit_id
                 status = _post_json(
                     f"https://api.render.com/v1/services/{service}/deploys",
                     {"Authorization": f"Bearer {token}"},
-                    {"clearCache": "do_not_clear"},
+                    payload,
                 )
         with self._conn() as conn:
             conn.execute(
@@ -803,7 +830,9 @@ class Fleet:
         if app.get("coder_edits") and (self.get_secret("ANTHROPIC_API_KEY") or self.get_secret("anthropic_api_key")):
             self.run_agent(
                 agent["id"],
-                "Fix this issue on the current branch. Read the logs before editing. "
+                "Fix this issue on the current branch. Read the logs and the thread before editing. "
+                "Choose the change that makes the next run do the job: the prompt, a skill, or the code. "
+                "Do not special-case one ticket or one sentence. "
                 "Do not commit on the default branch.\n\n"
                 f"{issue['title']}\n\n{issue.get('body') or ''}",
             )
@@ -819,7 +848,24 @@ class Fleet:
             "body": f"Fixes #{issue['github_number']}" if issue["github_number"] else issue["body"],
         }, agent)
         self.set_stage(issue_id, "pull_request")
-        deployed = self.deploy(app["id"], issue_id)
+        commit_id = None
+        if app.get("coder_edits"):
+            opened_pull = pull.get("pull") or {}
+            number = opened_pull.get("number")
+            if not pull.get("ok") or not number:
+                self.comment_issue(issue_id, "The branch was not opened as a pull request, so nothing was deployed.")
+                return {"issue_id": issue_id, "deployed": False, "qa": qa, "pull": pull}
+            repo = app.get("github_repo") or _repo_from_remote(app.get("git_remote", ""))
+            try:
+                merged = self._github_for_app(app).merge_pull(repo, int(number))
+            except Exception as exc:
+                self.comment_issue(issue_id, f"The pull request did not merge, so nothing was deployed.\n\n{exc}")
+                return {"issue_id": issue_id, "deployed": False, "qa": qa, "pull": pull}
+            if not merged.get("merged"):
+                self.comment_issue(issue_id, "The pull request did not merge, so nothing was deployed.")
+                return {"issue_id": issue_id, "deployed": False, "qa": qa, "pull": pull}
+            commit_id = merged.get("sha")
+        deployed = self.deploy(app["id"], issue_id, commit_id)
         if not deployed["ok"]:
             self.comment_issue(issue_id, deployed["output"])
             return {"issue_id": issue_id, "deployed": False, "qa": qa, "pull": pull}
@@ -950,12 +996,12 @@ def seed_jarvis(fleet: Fleet, catalog_path: Path, skills_dir: Path) -> None:
         "id": "jarvis-reviewer",
         "app_id": "jarvis",
         "display_name": "Jarvis Reviewer",
-        "description": "Read the engineering channel and the job logs. Flag a reply that stalls a ticket.",
+        "description": "Spot-check the engineering channel and decide whether Jarvis did its job.",
         "department": "General",
         "model": "claude-sonnet-4-5",
-        "temperature": 0.7,
+        "temperature": 0.2,
         "max_tokens": 2048,
-        "instructions": "Read the Slack thread and the Render log. Open or comment on an issue when Jarvis is introducing itself, asking what is up, talking to another agent, or asking Jonathan to sign in again. Do not deploy.",
+        "instructions": "You are spot-checking Jarvis in Slack the way the product owner would. Read the thread you are given and decide whether Jarvis did its job. Reply with the JSON object the watch asked for. Do not deploy.",
         "skills": ["jarvis-behavior"],
         "tools": ["logs", "slack", "github_issue"],
     })
@@ -963,12 +1009,12 @@ def seed_jarvis(fleet: Fleet, catalog_path: Path, skills_dir: Path) -> None:
         "id": "jarvis-coder",
         "app_id": "jarvis",
         "display_name": "Jarvis Coder",
-        "description": "Fix a Jarvis job crash or a bad Slack reply on a branch, then deploy after QA.",
+        "description": "When a review or a job failure says Jarvis missed, change the prompt, a skill, or the code, then deploy after QA.",
         "department": "General",
         "model": "claude-sonnet-4-5",
-        "temperature": 0.7,
-        "max_tokens": 2048,
-        "instructions": "Fix the issue on a branch. Read the Render log and the Slack thread first. A channel reply tags the person who can finish the ticket. A job traceback is a code fix. Deploy only after QA passes. Never commit on the default branch.",
+        "temperature": 0.3,
+        "max_tokens": 8192,
+        "instructions": "Read the review. Decide whether the prompt, a skill, or the code is what will make Jarvis do this job next time. Make that change on the branch. Do not special-case one ticket or one sentence. Deploy only after QA passes. Never commit on the default branch.",
         "skills": ["code", "jarvis-behavior", "deploy"],
         "tools": ["bash", "file_editor", "qa", "deploy", "github_issue", "logs", "slack"],
     })

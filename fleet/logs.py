@@ -64,6 +64,17 @@ def breakdown(fleet, app_id: str, workflow: str | None = None, step: str | None 
         if failed:
             _remember(fleet, app["id"], "render", failed, note or "Render refused the token.")
             blocked = True
+        for name in app.get("render_log_secrets") or []:
+            extra = platform_secret(fleet, name)
+            if not extra or extra == service:
+                continue
+            chunk, note, failed = _render(render_token, extra)
+            text += "\n" + chunk
+            if note:
+                notes.append(note)
+            if failed:
+                _remember(fleet, app["id"], "render", failed, note or "Render refused the token.")
+                blocked = True
     return {
         "ok": not blocked,
         "output": " ".join(notes),

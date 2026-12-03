@@ -96,7 +96,7 @@ def _bash(fleet, tool_input: dict, agent: dict) -> dict:
 def _file_editor(fleet, tool_input: dict, agent: dict) -> dict:
     extras = {
         key: tool_input[key]
-        for key in ("file_text", "old_str", "new_str", "insert_line")
+        for key in ("file_text", "old_str", "new_str", "insert_line", "view_start", "view_end")
         if key in tool_input
     }
     return fleet.file_editor(_workspace(fleet, tool_input, agent), tool_input["command"], tool_input["path"], **extras)
@@ -324,6 +324,8 @@ register(
         Parameter("old_str", "string", False, "Text to replace. It must match once."),
         Parameter("new_str", "string", False, "Replacement or inserted text."),
         Parameter("insert_line", "integer", False, "Line index for insert."),
+        Parameter("view_start", "integer", False, "First line to view, counting from 1."),
+        Parameter("view_end", "integer", False, "Last line to view."),
         Parameter("cwd", "string", False, "Workspace root. Defaults to the app checkout."),
     ],
     _file_editor,

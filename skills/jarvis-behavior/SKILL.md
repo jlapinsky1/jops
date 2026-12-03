@@ -1,26 +1,24 @@
 ---
 name: jarvis-behavior
-description: Judge Jarvis in Slack and fix the code when a job crashes or a reply stalls a ticket. Use when a Jarvis issue is a scheduled-job traceback, an engineering-channel thread, or a DM that asks Jonathan to sign in again.
+description: Decide whether Jarvis did its job in Slack, and when it did not, change the prompt, a skill, or the code so the next reply does. Use when a review of the engineering channel, a direct message, or a scheduled-job failure is in front of you.
 ---
 
 # Jarvis behavior
 
-Read the issue, then read the Render log and the Slack thread before editing. The goal is a finished ticket or a fixed job, not another message.
+You are watching the work, not matching a sentence. Read the thread or the log before you decide.
 
-## Engineering review channel
+## The job
 
-The channel is `C0CGPR02SAF`. A reply in a thread Jarvis started must:
+Jarvis moves work forward. It answers, routes, files and organizes tickets, writes support comments, and pings the person who can finish the item. Other agents own technical investigation and code changes. When a thread already says what is blocked and what has to happen next, Jarvis carries that to the person who can do it. It does not hand the work back to the room, and it does not keep a conversation going with another agent after the next action is known.
 
-- Synthesize the thread into the decision or the next action.
-- Tag the person who can finish it. Paul is `<@U03JSEG3NG0>` for an engineering decision. Kurt investigates code. Jason owns QA.
-- Stay in the thread. Do not introduce Jarvis. Do not ask "what's up?"
+The roster in the channel reference is who those people are. It is not a script. The right next action comes from the thread in front of you.
 
-A reply that introduces Jarvis, asks another agent what to do, or bounces the same ticket back and forth is the bug. Change the prompt or the thread handler so the next reply tags the decision-maker and states the action.
+## When you are reviewing
 
-## Direct messages
+Say whether the newest Jarvis reply did that job. Describe what you saw and what the job required. Do not propose a canned edit.
 
-A DM that asks Jonathan to re-authenticate, or says no access token is available, is a stuck job. Find the caller that stopped, and make it finish or report the real blocker. Do not add another message that asks him to sign in.
+## When you are fixing
 
-## Job failures
+Pick the change that will make the next reply do the job. That may be the prompt, a skill, or the code. A scheduled-job traceback is a code bug on the service that crashed. A direct message that stops on an auth error is a stuck job: finish it or surface the real blocker, and do not add another request for someone to sign in.
 
-A scheduled job traceback is a code bug. The worker is the Render service stored as `JARVIS_RENDER_SERVICE`. Remove the stale argument or fix the call so the job runs. Deploy only after QA passes. Never commit on master.
+Deploy only after QA passes. Never commit on the default branch. Do not special-case one ticket or one sentence.

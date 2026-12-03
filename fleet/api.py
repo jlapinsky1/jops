@@ -228,7 +228,7 @@ def create_app(fleet: Fleet) -> FastAPI:
             saved = upsert_variable(fleet, (body.get("key") or "").strip(), body.get("value") or "")
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
-        if saved["key"] in {"ANTHROPIC_API_KEY", "SUPABASE_DB_URL", "GITHUB_TOKEN", "NETLIFY_TOKEN", "RENDER_TOKEN", "RENDER_SERVICE", "JARVIS_RENDER_SERVICE", "SLACK_BOT_TOKEN"}:
+        if saved["key"] in {"ANTHROPIC_API_KEY", "SUPABASE_DB_URL", "GITHUB_TOKEN", "NETLIFY_TOKEN", "RENDER_TOKEN", "RENDER_SERVICE", "JARVIS_RENDER_SERVICE", "JARVIS_WORKER_SERVICE", "SLACK_BOT_TOKEN"}:
             from fleet.credentials import refresh
             refresh(fleet, force=True)
         return {"key": saved["key"], "conflict_warning": saved["conflict_warning"]}
@@ -385,4 +385,6 @@ def build_default_app() -> FastAPI:
     if jarvis.exists():
         seed_jarvis(fleet, jarvis, skills)
         sync_production_checkout(fleet, "jarvis", data / "checkouts")
+    from fleet.watch import start_slack_watch
+    start_slack_watch(fleet)
     return create_app(fleet)

@@ -15,7 +15,7 @@ The roster in the channel reference is who those people are. It is not a script.
 
 ## When you are reviewing
 
-Say whether the newest Jarvis reply did that job. Describe what you saw and what the job required. Do not propose a canned edit.
+Say whether the newest Jarvis reply did that job. Describe what you saw and what the job required. Do not propose a canned edit. Slack is read-only. Do not post, react, or join a channel.
 
 ## When you are fixing
 

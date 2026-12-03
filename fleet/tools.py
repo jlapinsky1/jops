@@ -387,10 +387,7 @@ register(
     _agent_manager,
 )
 def _slack(fleet, tool_input: dict, agent: dict) -> dict:
-    import urllib.error
-    import urllib.parse
-    import urllib.request
-    from fleet.credentials import slack_bot_token
+    from fleet.credentials import slack_bot_token, slack_read
     app = fleet.get_app(agent["app_id"])
     token = slack_bot_token(fleet)
     if not token:
@@ -401,19 +398,15 @@ def _slack(fleet, tool_input: dict, agent: dict) -> dict:
     thread = (tool_input.get("thread_ts") or "").strip()
     limit = min(int(tool_input.get("limit") or 20), 100)
     query = {"channel": channel, "limit": str(limit)}
-    method = "conversations.history"
+    method = "conversations.replies" if thread else "conversations.history"
     if thread:
-        method = "conversations.replies"
         query["ts"] = thread
-    url = "https://slack.com/api/" + method + "?" + urllib.parse.urlencode(query)
-    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}", "User-Agent": "JOPS"})
     try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            payload = json.loads(resp.read().decode())
-    except urllib.error.HTTPError as exc:
-        return {"ok": False, "output": f"Slack returned HTTP {exc.code}."}
-    except urllib.error.URLError as exc:
-        return {"ok": False, "output": f"Slack could not be reached. {exc.reason}"}
+        payload = slack_read(token, method, query)
+    except RuntimeError as exc:
+        return {"ok": False, "output": str(exc)}
+    except Exception as exc:
+        return {"ok": False, "output": f"Slack could not be reached. {exc}"}
     if not payload.get("ok"):
         return {"ok": False, "output": f"Slack refused the read ({payload.get('error') or 'unknown'})."}
     lines = []
@@ -435,7 +428,7 @@ register(
 )
 register(
     "slack",
-    "Read a Slack channel or thread as the Jarvis bot. Jonathan's user token is never used. Defaults to this product's engineering channel.",
+    "Read a Slack channel or thread. Posting, reacting, and joining are refused. Jonathan's user token is never used.",
     [
         Parameter("channel", "string", False, "Channel id. Defaults to the product slack_channel."),
         Parameter("thread_ts", "string", False, "Thread timestamp. When set, the tool reads that thread."),

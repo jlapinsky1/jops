@@ -25,7 +25,7 @@ def start_slack_watch(fleet) -> None:
     if _started:
         return
     _started = True
-    interval = int(os.environ.get("JOPS_SLACK_WATCH_SECONDS") or "90")
+    interval = int(os.environ.get("JOPS_SLACK_WATCH_SECONDS") or "3600")
 
     def loop() -> None:
         while True:
@@ -33,7 +33,7 @@ def start_slack_watch(fleet) -> None:
                 watch_once(fleet)
             except Exception as exc:
                 print(f"[jops] slack watch failed: {exc}")
-            time.sleep(max(interval, 30))
+            time.sleep(max(interval, 3600))
 
     threading.Thread(target=loop, name="jops-slack-watch", daemon=True).start()
 
@@ -73,7 +73,6 @@ def _watch(fleet, *, work: bool, fetch, judge, bot_user: str | None) -> list[dic
         bot_user = _bot_user(token)
     if not bot_user:
         return []
-    fetch = fetch or _fetch_threads
     judge = judge or _judge
     results = []
     for app in _apps(fleet):
@@ -81,11 +80,21 @@ def _watch(fleet, *, work: bool, fetch, judge, bot_user: str | None) -> list[dic
         reviewer = app.get("qa_agent")
         if not channel or not reviewer:
             continue
+        cursor = None
+        new_cursor = None
         try:
-            threads = fetch(token, channel)
+            if fetch is None:
+                cursor = _cursor(fleet, app["id"], channel)
+                threads, new_cursor = _fetch_new(token, channel, cursor)
+            else:
+                threads = fetch(token, channel)
         except (urllib.error.URLError, RuntimeError, TimeoutError, json.JSONDecodeError) as exc:
             _channel_check(fleet, app["id"], "unreachable", f"Slack could not be read ({exc}).")
             print(f"[jops] slack watch could not read {channel}: {exc}")
+            continue
+        if fetch is None and not cursor:
+            _set_cursor(fleet, app["id"], channel, new_cursor)
+            _channel_check(fleet, app["id"], "ok", "Watching from this hour forward. Older messages were left alone.")
             continue
         _channel_check(fleet, app["id"], "ok", "The engineering channel was read.")
         seen = _seen(fleet, app["id"], channel)
@@ -98,17 +107,20 @@ def _watch(fleet, *, work: bool, fetch, judge, bot_user: str | None) -> list[dic
                 and message.get("thread_ts")
                 and message.get("thread_ts") != message.get("ts")
                 and message["ts"] not in seen
+                and (not cursor or _after(message["ts"], cursor))
             ]
             if replies:
                 pending.append((replies[0]["ts"], messages))
         pending.sort(key=lambda item: item[0])
-        for ts, messages in pending[:3]:
+        caught = False
+        for ts, messages in pending:
             thread = _format(messages)
             try:
                 raw = judge(fleet, app, thread)
             except Exception as exc:
                 print(f"[jops] slack watch judgment failed: {exc}")
-                continue
+                caught = True
+                break
             verdict = parse_verdict(raw if isinstance(raw, str) else (raw or {}).get("message") or "")
             if verdict is None:
                 _mark(fleet, app["id"], channel, ts, "unparsed")
@@ -133,6 +145,8 @@ def _watch(fleet, *, work: bool, fetch, judge, bot_user: str | None) -> list[dic
                     result["coder_error"] = str(exc)
             results.append(result)
             print(f"[jops] slack watch opened an issue: {issue['title']}")
+        if new_cursor and not caught:
+            _set_cursor(fleet, app["id"], channel, new_cursor)
     return results
 
 
@@ -155,6 +169,26 @@ def _apps(fleet) -> list[dict]:
     with fleet._conn() as conn:
         rows = conn.execute("SELECT record FROM apps").fetchall()
     return [json.loads(row["record"]) for row in rows]
+
+
+def _cursor(fleet, app_id: str, channel: str) -> str | None:
+    with fleet._conn() as conn:
+        row = conn.execute(
+            "SELECT verdict FROM slack_seen WHERE app_id=? AND channel=? AND ts='cursor'",
+            (app_id, channel),
+        ).fetchone()
+    return row["verdict"] if row else None
+
+
+def _set_cursor(fleet, app_id: str, channel: str, ts: str) -> None:
+    _mark(fleet, app_id, channel, "cursor", ts)
+
+
+def _after(ts: str, cursor: str) -> bool:
+    try:
+        return float(ts) > float(cursor)
+    except ValueError:
+        return ts > cursor
 
 
 def _seen(fleet, app_id: str, channel: str) -> set[str]:
@@ -203,6 +237,30 @@ def _ask(thread: str) -> str:
     )
 
 
+def _fetch_new(token: str, channel: str, cursor: str | None) -> tuple[list[list[dict]], str]:
+    """Read only what moved after the cursor. The first call stores the cursor and returns nothing."""
+    if not cursor:
+        return [], f"{time.time():.6f}"
+    history = _slack(token, "conversations.history", {"channel": channel, "limit": "20"})
+    if not history.get("ok"):
+        raise RuntimeError(history.get("error") or "conversations.history failed")
+    threads = []
+    high = cursor
+    for message in history.get("messages") or []:
+        ts = message.get("ts") or ""
+        newest = message.get("latest_reply") or ts
+        if not newest or not _after(newest, cursor):
+            continue
+        high = newest if _after(newest, high) else high
+        if message.get("reply_count"):
+            replies = _slack(token, "conversations.replies", {"channel": channel, "ts": ts, "limit": "100"})
+            if replies.get("ok"):
+                threads.append(replies.get("messages") or [])
+            continue
+        threads.append([message])
+    return threads, high
+
+
 def _bot_user(token: str) -> str:
     from fleet.credentials import JONATHAN_SLACK_ID
     payload = _slack(token, "auth.test", {})
@@ -212,29 +270,6 @@ def _bot_user(token: str) -> str:
     return user_id
 
 
-def _fetch_threads(token: str, channel: str) -> list[list[dict]]:
-    history = _slack(token, "conversations.history", {"channel": channel, "limit": "20"})
-    if not history.get("ok"):
-        raise RuntimeError(history.get("error") or "conversations.history failed")
-    threads = []
-    for message in history.get("messages") or []:
-        if message.get("reply_count"):
-            parent = message.get("ts")
-            replies = _slack(token, "conversations.replies", {"channel": channel, "ts": parent, "limit": "100"})
-            if replies.get("ok"):
-                threads.append(replies.get("messages") or [])
-            continue
-        threads.append([message])
-    return threads
-
-
 def _slack(token: str, method: str, query: dict) -> dict:
-    url = "https://slack.com/api/" + method
-    if query:
-        url += "?" + urllib.parse.urlencode(query)
-    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}", "User-Agent": "JOPS"})
-    try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            return json.loads(resp.read().decode())
-    except urllib.error.HTTPError as exc:
-        return {"ok": False, "error": f"http {exc.code}"}
+    from fleet.credentials import slack_read
+    return slack_read(token, method, query)

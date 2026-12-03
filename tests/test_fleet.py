@@ -781,6 +781,44 @@ class FleetTest(unittest.TestCase):
         self.assertEqual(row["status"], "unreachable")
         self.assertIn("missing_scope", row["detail"])
 
+    def test_slack_read_refuses_posts_and_the_first_pass_ignores_history(self):
+        from fleet.core import seed_jarvis
+        from fleet.credentials import slack_read
+        import fleet.watch as watch
+        with self.assertRaises(RuntimeError):
+            slack_read("xoxb-jarvis", "chat.postMessage", {"channel": "C0CGPR02SAF", "text": "no"})
+        root = Path(__file__).resolve().parents[1]
+        seed_jarvis(self.fleet, root / "fleet" / "catalogs" / "jarvis.json", root / "skills")
+        self.fleet.put_secret("SLACK_BOT_TOKEN", "xoxb-jarvis")
+        self.fleet.put_secret("ANTHROPIC_API_KEY", "sk-test")
+        methods = []
+
+        def fake(token, method, query):
+            methods.append(method)
+            if method == "auth.test":
+                return {"ok": True, "user_id": "UBOT"}
+            if method == "conversations.history":
+                return {"ok": True, "messages": [{
+                    "ts": "1.0", "reply_count": 2, "latest_reply": "2.0", "text": "old parent",
+                }]}
+            if method == "conversations.replies":
+                return {"ok": True, "messages": [
+                    {"user": "UBOT", "ts": "2.0", "thread_ts": "1.0", "text": "old reply"},
+                ]}
+            raise AssertionError(method)
+
+        asked = []
+        original = watch._slack
+        watch._slack = fake
+        try:
+            first = watch.watch_once(self.fleet, work=False, judge=lambda *args: asked.append(args))
+            self.assertEqual(first, [])
+            self.assertEqual(asked, [])
+            self.assertNotIn("conversations.replies", methods)
+            self.assertNotIn("conversations.history", methods)
+        finally:
+            watch._slack = original
+
     def test_forced_credential_refresh_runs_again(self):
         from fleet import credentials
         calls = {"n": 0}

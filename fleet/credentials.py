@@ -219,6 +219,29 @@ def _render(fleet, app: dict) -> tuple[str, str]:
 
 
 JONATHAN_SLACK_ID = "U03NSET26AG"
+SLACK_READS = frozenset({
+    "auth.test",
+    "conversations.history",
+    "conversations.replies",
+    "conversations.info",
+})
+
+
+def slack_read(token: str, method: str, query: dict | None = None) -> dict:
+    """GET a Slack read method. Anything else is refused, including chat.postMessage."""
+    if method not in SLACK_READS:
+        raise RuntimeError(f"Slack is read-only. Refused {method}.")
+    url = "https://slack.com/api/" + method
+    if query:
+        url += "?" + urllib.parse.urlencode(query)
+    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}", "User-Agent": "JOPS"})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            return json.loads(resp.read().decode())
+    except urllib.error.HTTPError as exc:
+        return {"ok": False, "error": f"http {exc.code}"}
+    except urllib.error.URLError as exc:
+        return {"ok": False, "error": str(exc.reason)}
 
 
 def slack_bot_token(fleet) -> str:
@@ -234,10 +257,14 @@ def _slack(fleet) -> tuple[str, str]:
     token = slack_bot_token(fleet)
     if not token:
         return "missing", "SLACK_BOT_TOKEN is not stored. JOPS will not read Slack with Jonathan's user token."
-    status, body = _request(
-        "https://slack.com/api/auth.test",
-        {"Authorization": f"Bearer {token}"},
-    )
+    try:
+        payload = slack_read(token, "auth.test")
+    except urllib.error.URLError as exc:
+        return "unreachable", f"Slack could not be reached. {exc.reason}"
+    status = 200 if payload.get("ok") or payload.get("error") else 0
+    if payload.get("error", "").startswith("http "):
+        status = int(payload["error"].split()[-1])
+    body = json.dumps(payload)
     if status != 200:
         kind = classify_http(status)
         if kind == "rejected":

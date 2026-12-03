@@ -849,6 +849,61 @@ class FleetTest(unittest.TestCase):
         comments = [row["body"] for row in self.fleet._github_override.comments]
         self.assertIn("QA failed. The coder gets another pass.", comments)
 
+    def test_a_clean_tree_closes_the_issue_instead_of_sitting_open(self):
+        origin = Path(self.tmp.name) / "origin.git"
+        work = Path(self.tmp.name) / "work"
+        subprocess.run(["git", "init", "--bare", str(origin)], check=True, capture_output=True)
+        subprocess.run(["git", "init", "-b", "master", str(work)], check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=work, check=True)
+        subprocess.run(["git", "config", "user.name", "t"], cwd=work, check=True)
+        (work / "a.txt").write_text("a")
+        subprocess.run(["git", "add", "a.txt"], cwd=work, check=True)
+        subprocess.run(["git", "commit", "-m", "init"], cwd=work, check=True, capture_output=True)
+        subprocess.run(["git", "remote", "add", "origin", str(origin)], cwd=work, check=True)
+        subprocess.run(["git", "push", "-u", "origin", "master"], cwd=work, check=True, capture_output=True)
+        app = self.fleet.get_app("rivet")
+        app["coder_edits"] = True
+        app["checkout"] = str(work)
+        app["suite_cwd"] = str(work)
+        app["suite_command"] = "python3 -c 'import sys; sys.exit(0)'"
+        app["default_branch"] = "master"
+        self.fleet.save_app(app)
+        self.fleet.put_secret("ANTHROPIC_API_KEY", "test-key")
+        self.fleet.run_agent = lambda agent_id, message, scripted_calls=None: {"message": "Already covered on master."}
+        issue = self.fleet.report_issue("rivet", "Jarvis missed", "review")
+        result = self.fleet.run_coder(issue["id"])
+        self.assertTrue(result.get("closed"), result)
+        self.assertFalse(result["deployed"])
+        self.assertEqual(self.fleet.get_issue(issue["id"])["stage"], "closed")
+        comments = [row["body"] for row in self.fleet._github_override.comments]
+        self.assertTrue(any("already covers this issue" in body for body in comments))
+        self.assertTrue(any("Already covered on master." in body for body in comments))
+        closed = [row for row in self.fleet._github_override.issues if row["number"] == issue["github_number"]]
+        self.assertEqual(closed[0]["state"], "closed")
+
+    def test_uncommitted_edits_are_committed_before_qa_counts_them(self):
+        from fleet.core import commit_worktree
+        work = Path(self.tmp.name) / "work"
+        work.mkdir()
+        subprocess.run(["git", "init", "-b", "master"], cwd=work, check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=work, check=True)
+        subprocess.run(["git", "config", "user.name", "t"], cwd=work, check=True)
+        (work / "a.txt").write_text("a")
+        subprocess.run(["git", "add", "a.txt"], cwd=work, check=True)
+        subprocess.run(["git", "commit", "-m", "init"], cwd=work, check=True, capture_output=True)
+        subprocess.run(["git", "checkout", "-b", "jops/issue-122"], cwd=work, check=True, capture_output=True)
+        (work / "a.txt").write_text("fixed")
+        skipped = commit_worktree(str(work), "jops/issue-123")
+        self.assertFalse(skipped["committed"])
+        saved = commit_worktree(str(work), "jops/issue-122")
+        self.assertTrue(saved["committed"], saved)
+        self.assertEqual((work / "a.txt").read_text(), "fixed")
+        subprocess.run(["git", "checkout", "master"], cwd=work, check=True, capture_output=True)
+        (work / "a.txt").write_text("master")
+        protected = commit_worktree(str(work), "master")
+        self.assertFalse(protected["committed"])
+        self.assertEqual((work / "a.txt").read_text(), "master")
+
     def test_a_no_commit_stop_is_resumed_once(self):
         from fleet.core import resume_pytest_blocked
         app = self.fleet.get_app("rivet")
@@ -866,6 +921,10 @@ class FleetTest(unittest.TestCase):
             conn.execute(
                 "INSERT INTO qa_runs(app_id, issue_id, passed, output) VALUES(?,?,?,?)",
                 ("rivet", once["id"], 0, note),
+            )
+            conn.execute(
+                "INSERT INTO qa_runs(app_id, issue_id, passed, output) VALUES(?,?,?,?)",
+                ("rivet", twice["id"], 0, note),
             )
             conn.execute(
                 "INSERT INTO qa_runs(app_id, issue_id, passed, output) VALUES(?,?,?,?)",

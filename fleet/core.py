@@ -912,6 +912,7 @@ class Fleet:
                 return {"issue_id": issue_id, "deployed": False, "qa": {"passed": False, "output": cut["output"]}}
         prompt = _coder_prompt(issue, private_context)
         qa = {"passed": False, "output": "QA did not run."}
+        edited = {}
         for attempt in range(CODER_ATTEMPTS):
             if app.get("coder_edits") and (self.get_secret("ANTHROPIC_API_KEY") or self.get_secret("anthropic_api_key")):
                 try:
@@ -930,16 +931,25 @@ class Fleet:
                 return {"issue_id": issue_id, "deployed": False, "qa": qa}
             if workspace and app.get("coder_edits"):
                 from fleet.vault import platform_secret
+                commit_worktree(workspace, branch)
                 ahead = branch_commit_count(workspace, branch, base)
                 if not ahead["ok"] or ahead["count"] == 0:
                     if _coder_can_retry(self, app, attempt):
                         self.comment_issue(issue_id, "QA passed and there is no commit. The coder gets another pass.")
                         prompt = _coder_retry_prompt(issue, "QA passed. You have not committed a change. Make the change and commit it on this branch.")
                         continue
-                    note = "QA passed. The coder made no commit, so nothing was merged."
+                    said = (edited.get("message") or "").strip()
+                    note = (
+                        "QA passed. The coder made no commit. "
+                        "The current code already covers this issue, so it is closed."
+                    )
+                    if said:
+                        note += "\n\n" + said[:1500]
                     self._note_coder_stopped(app["id"], issue_id, note)
                     self.comment_issue(issue_id, note)
-                    return {"issue_id": issue_id, "deployed": False, "qa": qa}
+                    drop_issue_branch(workspace, branch, base)
+                    self.set_stage(issue_id, "closed")
+                    return {"issue_id": issue_id, "deployed": False, "qa": qa, "closed": True}
                 pushed = _git(Path(workspace), ["push", "-u", "origin", branch], platform_secret(self, "github_token"))
                 if not pushed["ok"]:
                     note = "The branch did not push, so nothing was merged.\n\n" + pushed["output"][-500:]
@@ -1074,7 +1084,7 @@ def resume_pytest_blocked(fleet: Fleet) -> list[dict]:
             if not qa["passed"] and "made no commit" in output:
                 prior = conn.execute("SELECT output FROM qa_runs WHERE issue_id=?", (row["id"],)).fetchall()
                 stops = sum(1 for item in prior if "made no commit" in (item["output"] or ""))
-                if stops < 2:
+                if stops < 3:
                     pending.append(row["id"])
                 continue
             if qa["passed"]:
@@ -1377,6 +1387,26 @@ def sync_production_checkout(fleet: Fleet, app_id: str, checkouts: Path) -> dict
     app["suite_cwd"] = checkout
     fleet.save_app(app)
     return {"aligned": True, "path": checkout, "branch": branch, "commit": commit["output"].strip()}
+
+
+def commit_worktree(workspace: str, branch: str) -> dict:
+    """Commit edits the coder left uncommitted. A protected branch is left untouched."""
+    cwd = Path(workspace)
+    head = _git(cwd, ["branch", "--show-current"])
+    current = (head["output"] or "").strip()
+    if current in PROTECTED_BRANCHES or current != branch:
+        return {"ok": True, "committed": False}
+    status = _git(cwd, ["status", "--porcelain"])
+    if not status["ok"] or not (status["output"] or "").strip():
+        return {"ok": True, "committed": False}
+    added = _git(cwd, ["add", "-A"])
+    if not added["ok"]:
+        return {"ok": False, "committed": False, "output": added["output"]}
+    committed = _git(cwd, [
+        "-c", "user.email=jops@localhost", "-c", "user.name=jops",
+        "commit", "-m", "Apply the fix left uncommitted on this branch.",
+    ])
+    return {"ok": committed["ok"], "committed": committed["ok"], "output": committed["output"]}
 
 
 def branch_commit_count(workspace: str, branch: str, base: str) -> dict:

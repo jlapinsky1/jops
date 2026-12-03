@@ -741,6 +741,17 @@ class FleetTest(unittest.TestCase):
         self.assertEqual(len(asked), 2)
         self.assertNotIn("UKURT 2.1", asked[0])
 
+        def broken(token, channel):
+            raise RuntimeError("missing_scope")
+
+        watch_once(self.fleet, work=False, fetch=broken, judge=judge, bot_user="UBOT")
+        with self.fleet._conn() as conn:
+            row = conn.execute(
+                "SELECT status, detail FROM credential_checks WHERE name='slack-channel:jarvis'"
+            ).fetchone()
+        self.assertEqual(row["status"], "unreachable")
+        self.assertIn("missing_scope", row["detail"])
+
     def test_forced_credential_refresh_runs_again(self):
         from fleet import credentials
         calls = {"n": 0}

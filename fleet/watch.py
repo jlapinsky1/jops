@@ -84,8 +84,10 @@ def _watch(fleet, *, work: bool, fetch, judge, bot_user: str | None) -> list[dic
         try:
             threads = fetch(token, channel)
         except (urllib.error.URLError, RuntimeError, TimeoutError, json.JSONDecodeError) as exc:
+            _channel_check(fleet, app["id"], "unreachable", f"Slack could not be read ({exc}).")
             print(f"[jops] slack watch could not read {channel}: {exc}")
             continue
+        _channel_check(fleet, app["id"], "ok", "The engineering channel was read.")
         seen = _seen(fleet, app["id"], channel)
         pending = []
         for messages in threads:
@@ -142,6 +144,11 @@ def _issue_body(verdict: dict, thread: str, channel: str, ts: str) -> str:
         f"Channel: {channel}\nReply ts: {ts}",
         "Thread:\n" + thread[:8000],
     ])
+
+
+def _channel_check(fleet, app_id: str, status: str, detail: str) -> None:
+    from fleet.credentials import record
+    record(fleet, f"slack-channel:{app_id}", "Engineering channel", status, detail)
 
 
 def _apps(fleet) -> list[dict]:

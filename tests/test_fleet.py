@@ -815,6 +815,38 @@ class FleetTest(unittest.TestCase):
         self.assertEqual(kept["checkout"], self.tmp.name)
         self.assertEqual(kept["suite_cwd"], self.tmp.name)
 
+    def test_a_branch_with_no_commit_is_not_opened_and_a_refused_pull_is_reported(self):
+        import io
+        import urllib.error
+        from fleet.core import branch_commit_count
+        repo = Path(self.tmp.name) / "repo"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-b", "master"], cwd=repo, check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.name", "t"], cwd=repo, check=True)
+        (repo / "a.txt").write_text("a")
+        subprocess.run(["git", "add", "a.txt"], cwd=repo, check=True)
+        subprocess.run(["git", "commit", "-m", "init"], cwd=repo, check=True, capture_output=True)
+        subprocess.run(["git", "update-ref", "refs/remotes/origin/master", "HEAD"], cwd=repo, check=True)
+        subprocess.run(["git", "checkout", "-b", "jops/issue-9"], cwd=repo, check=True, capture_output=True)
+        counted = branch_commit_count(str(repo), "jops/issue-9", "master")
+        self.assertTrue(counted["ok"])
+        self.assertEqual(counted["count"], 0)
+        app = self.fleet.get_app("rivet")
+
+        class Refused(type(self.fleet._github_override)):
+            def open_pull(self, repo, title, head, base, body):
+                raise urllib.error.HTTPError(
+                    "https://api.github.com/repos/x/pulls", 422, "Unprocessable",
+                    hdrs=None, fp=io.BytesIO(b'{"message":"head invalid"}'),
+                )
+
+        self.fleet._github_override = Refused()
+        refused = self.fleet._github_tool(app, {"action": "open_pr", "title": "Fix", "head": "jops/issue-9", "base": "master"})
+        self.assertFalse(refused["ok"])
+        self.assertIn("422", refused["output"])
+        self.assertIn("head invalid", refused["output"])
+
     def test_slack_watch_uses_the_reviewer_and_does_not_rejudge(self):
         from fleet.core import seed_jarvis
         from fleet.watch import watch_once

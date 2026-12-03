@@ -150,7 +150,10 @@ class LiveGitHub:
     def open_pull(self, repo: str, title: str, head: str, base: str, body: str) -> dict:
         owner = repo.split("/", 1)[0]
         head_ref = urllib.parse.quote(f"{owner}:{head}", safe=":")
-        existing = self._request("GET", f"/repos/{repo}/pulls?state=open&head={head_ref}")
+        try:
+            existing = self._request("GET", f"/repos/{repo}/pulls?state=open&head={head_ref}")
+        except urllib.error.HTTPError:
+            existing = []
         if isinstance(existing, list):
             for row in existing:
                 if (row.get("head") or {}).get("ref") == head:
@@ -162,9 +165,13 @@ class LiveGitHub:
                         "base": base,
                         "html_url": row.get("html_url"),
                     }
-        data = self._request("POST", f"/repos/{repo}/pulls", {
-            "title": title, "head": head, "base": base, "body": body,
-        })
+        try:
+            data = self._request("POST", f"/repos/{repo}/pulls", {
+                "title": title, "head": head, "base": base, "body": body,
+            })
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode(errors="replace")[:500]
+            return {"number": None, "error": f"GitHub refused the pull request (HTTP {exc.code}). {detail}"}
         return {"number": data.get("number"), "repo": repo, "title": title, "head": head, "base": base, "html_url": data.get("html_url")}
 
     def update_issue(self, repo: str, number: int, body: str) -> dict:
@@ -660,13 +667,19 @@ class Fleet:
         if action == "open_pr":
             if not tool_input.get("title") or not tool_input.get("head"):
                 return {"ok": False, "output": "open_pr needs title and head."}
-            pull = github.open_pull(
-                repo,
-                tool_input["title"],
-                tool_input["head"],
-                tool_input.get("base") or app.get("default_branch") or "main",
-                tool_input.get("body") or "",
-            )
+            try:
+                pull = github.open_pull(
+                    repo,
+                    tool_input["title"],
+                    tool_input["head"],
+                    tool_input.get("base") or app.get("default_branch") or "main",
+                    tool_input.get("body") or "",
+                )
+            except urllib.error.HTTPError as exc:
+                detail = exc.read().decode(errors="replace")[:500]
+                return {"ok": False, "output": f"GitHub refused the pull request (HTTP {exc.code}). {detail}"}
+            if pull.get("error") or not pull.get("number"):
+                return {"ok": False, "output": pull.get("error") or "GitHub did not return a pull request."}
             return {"ok": True, "pull": pull}
         if action == "work":
             issue_id = tool_input.get("issue_id")
@@ -801,6 +814,14 @@ class Fleet:
             )
         return result
 
+    def _note_coder_stopped(self, app_id: str, issue_id: int, output: str) -> None:
+        """A passing suite with nothing to merge must not look like a resume forever."""
+        with self._conn() as conn:
+            conn.execute(
+                "INSERT INTO qa_runs(app_id, issue_id, passed, output) VALUES(?,?,?,?)",
+                (app_id, issue_id, 0, output),
+            )
+
     def latest_qa_passed(self, app_id: str, issue_id: int) -> bool:
         with self._conn() as conn:
             row = conn.execute(
@@ -869,18 +890,37 @@ class Fleet:
                     "\n\nSlack thread for this run only. Do not copy it into a file, a commit, a comment, "
                     "a pull request, or the issue.\n\n" + private_context[:8000]
                 )
-            self.run_agent(
-                agent["id"],
-                "Fix this issue on the current branch. Read the logs before editing. "
-                "Choose the change that makes the next run do the job: the prompt, a skill, or the code. "
-                "Do not special-case one ticket or one sentence. "
-                "Do not commit on the default branch.\n\n"
-                f"{issue['title']}\n\n{issue.get('body') or ''}{private}",
-            )
+            try:
+                edited = self.run_agent(
+                    agent["id"],
+                    "Fix this issue on the current branch. Read the logs before editing. "
+                    "Choose the change that makes the next run do the job: the prompt, a skill, or the code. "
+                    "Do not special-case one ticket or one sentence. "
+                    "Commit the change on this branch. Do not commit on the default branch.\n\n"
+                    f"{issue['title']}\n\n{issue.get('body') or ''}{private}",
+                )
+            except Exception as exc:
+                edited = {"error": str(exc)}
+            if edited.get("error"):
+                self.comment_issue(issue_id, "The coder stopped before it finished.\n\n" + str(edited["error"])[:1500])
         qa = self.run_qa(app["id"], issue_id)
         if not qa["passed"]:
             self.comment_issue(issue_id, "QA failed. Deploy was not run.\n\n" + qa["output"][-2000:])
             return {"issue_id": issue_id, "deployed": False, "qa": qa}
+        if workspace and app.get("coder_edits"):
+            from fleet.vault import platform_secret
+            ahead = branch_commit_count(workspace, branch, base)
+            if not ahead["ok"] or ahead["count"] == 0:
+                note = "QA passed. The coder made no commit, so nothing was merged.\n\n" + (ahead.get("output") or "")[-500:]
+                self._note_coder_stopped(app["id"], issue_id, note)
+                self.comment_issue(issue_id, note)
+                return {"issue_id": issue_id, "deployed": False, "qa": qa}
+            pushed = _git(Path(workspace), ["push", "-u", "origin", branch], platform_secret(self, "github_token"))
+            if not pushed["ok"]:
+                note = "The branch did not push, so nothing was merged.\n\n" + pushed["output"][-500:]
+                self._note_coder_stopped(app["id"], issue_id, note)
+                self.comment_issue(issue_id, note)
+                return {"issue_id": issue_id, "deployed": False, "qa": qa}
         pull = self.execute_tool("github_issue", {
             "action": "open_pr",
             "title": issue["title"],
@@ -928,8 +968,16 @@ def resume_pytest_blocked(fleet: Fleet) -> list[dict]:
                 "SELECT passed, output FROM qa_runs WHERE issue_id=? ORDER BY id DESC LIMIT 1",
                 (row["id"],),
             ).fetchone()
-            if qa and not qa["passed"] and _qa_environment_blocked(qa["output"] or ""):
+            if not qa:
+                continue
+            output = qa["output"] or ""
+            if not qa["passed"] and _qa_environment_blocked(output):
                 pending.append(row["id"])
+                continue
+            if qa["passed"]:
+                deployed = conn.execute("SELECT id FROM deploys WHERE issue_id=? LIMIT 1", (row["id"],)).fetchone()
+                if not deployed:
+                    pending.append(row["id"])
     results = []
     for issue_id in pending:
         print(f"[jops] resuming issue {issue_id} now that QA can run")
@@ -938,6 +986,10 @@ def resume_pytest_blocked(fleet: Fleet) -> list[dict]:
             results.append(fleet.run_coder(issue_id))
         except Exception as exc:
             print(f"[jops] resume of issue {issue_id} failed: {exc}")
+            try:
+                fleet.comment_issue(issue_id, "The coder stopped.\n\n" + str(exc)[:1500])
+            except Exception as comment_error:
+                print(f"[jops] could not comment on issue {issue_id}: {comment_error}")
             results.append({"issue_id": issue_id, "deployed": False, "error": str(exc)})
     return results
 
@@ -1190,6 +1242,18 @@ def sync_production_checkout(fleet: Fleet, app_id: str, checkouts: Path) -> dict
     app["suite_cwd"] = checkout
     fleet.save_app(app)
     return {"aligned": True, "path": checkout, "branch": branch, "commit": commit["output"].strip()}
+
+
+def branch_commit_count(workspace: str, branch: str, base: str) -> dict:
+    """Commits on the fix branch that are not on origin/<base>."""
+    counted = _git(Path(workspace), ["rev-list", "--count", f"origin/{base}..{branch}"])
+    if not counted["ok"]:
+        return {"ok": False, "count": 0, "output": counted["output"]}
+    try:
+        count = int((counted["output"] or "0").strip() or "0")
+    except ValueError:
+        count = 0
+    return {"ok": True, "count": count, "output": counted["output"]}
 
 
 def cut_issue_branch(workspace: str, branch: str, base: str, token: str | None) -> dict:

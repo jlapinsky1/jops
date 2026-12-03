@@ -40,7 +40,11 @@ export function activity(snap: Snapshot, scope: string): Activity[] {
       tone: issue.stage === 'closed' ? 'green' : 'amber',
     })
   }
+  const seenQa = new Set<string>()
   for (const run of inScope(snap.qa_runs, scope)) {
+    const bucket = `${run.app_id}:${run.issue_id ?? run.id}`
+    if (seenQa.has(bucket)) continue
+    seenQa.add(bucket)
     events.push({
       key: `qa-${run.id}`,
       title: run.passed ? 'QA passed' : 'QA failed',

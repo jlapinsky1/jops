@@ -23,6 +23,7 @@ from pathlib import Path
 from cryptography.fernet import Fernet
 
 STAGES = ("opened", "in_progress", "pull_request", "deployed", "closed")
+CODER_ATTEMPTS = 3
 PROTECTED_BRANCHES = frozenset({
     "main", "master", "develop", "development", "release", "releases",
 })
@@ -883,44 +884,43 @@ class Fleet:
             if not cut["ok"]:
                 self.comment_issue(issue_id, "Could not cut a branch from the remote. No edit was started.\n\n" + cut["output"][-500:])
                 return {"issue_id": issue_id, "deployed": False, "qa": {"passed": False, "output": cut["output"]}}
-        if app.get("coder_edits") and (self.get_secret("ANTHROPIC_API_KEY") or self.get_secret("anthropic_api_key")):
-            private = ""
-            if private_context:
-                private = (
-                    "\n\nSlack thread for this run only. Do not copy it into a file, a commit, a comment, "
-                    "a pull request, or the issue.\n\n" + private_context[:8000]
-                )
-            try:
-                edited = self.run_agent(
-                    agent["id"],
-                    "Fix this issue on the current branch. Read the logs before editing. "
-                    "Choose the change that makes the next run do the job: the prompt, a skill, or the code. "
-                    "Do not special-case one ticket or one sentence. "
-                    "Commit the change on this branch. Do not commit on the default branch.\n\n"
-                    f"{issue['title']}\n\n{issue.get('body') or ''}{private}",
-                )
-            except Exception as exc:
-                edited = {"error": str(exc)}
-            if edited.get("error"):
-                self.comment_issue(issue_id, "The coder stopped before it finished.\n\n" + str(edited["error"])[:1500])
-        qa = self.run_qa(app["id"], issue_id)
-        if not qa["passed"]:
-            self.comment_issue(issue_id, "QA failed. Deploy was not run.\n\n" + qa["output"][-2000:])
-            return {"issue_id": issue_id, "deployed": False, "qa": qa}
-        if workspace and app.get("coder_edits"):
-            from fleet.vault import platform_secret
-            ahead = branch_commit_count(workspace, branch, base)
-            if not ahead["ok"] or ahead["count"] == 0:
-                note = "QA passed. The coder made no commit, so nothing was merged.\n\n" + (ahead.get("output") or "")[-500:]
-                self._note_coder_stopped(app["id"], issue_id, note)
-                self.comment_issue(issue_id, note)
+        prompt = _coder_prompt(issue, private_context)
+        qa = {"passed": False, "output": "QA did not run."}
+        for attempt in range(CODER_ATTEMPTS):
+            if app.get("coder_edits") and (self.get_secret("ANTHROPIC_API_KEY") or self.get_secret("anthropic_api_key")):
+                try:
+                    edited = self.run_agent(agent["id"], prompt)
+                except Exception as exc:
+                    edited = {"error": str(exc)}
+                if edited.get("error") and attempt + 1 == CODER_ATTEMPTS:
+                    self.comment_issue(issue_id, "The coder stopped before it finished.\n\n" + str(edited["error"])[:1500])
+            qa = self.run_qa(app["id"], issue_id)
+            if not qa["passed"]:
+                if _coder_can_retry(self, app, attempt):
+                    self.comment_issue(issue_id, "QA failed. The coder gets another pass.")
+                    prompt = _coder_retry_prompt(issue, "QA failed. Fix the branch and commit.\n\n" + (qa.get("output") or "")[-4000:])
+                    continue
+                self.comment_issue(issue_id, "QA failed. Deploy was not run.\n\n" + (qa.get("output") or "")[-2000:])
                 return {"issue_id": issue_id, "deployed": False, "qa": qa}
-            pushed = _git(Path(workspace), ["push", "-u", "origin", branch], platform_secret(self, "github_token"))
-            if not pushed["ok"]:
-                note = "The branch did not push, so nothing was merged.\n\n" + pushed["output"][-500:]
-                self._note_coder_stopped(app["id"], issue_id, note)
-                self.comment_issue(issue_id, note)
-                return {"issue_id": issue_id, "deployed": False, "qa": qa}
+            if workspace and app.get("coder_edits"):
+                from fleet.vault import platform_secret
+                ahead = branch_commit_count(workspace, branch, base)
+                if not ahead["ok"] or ahead["count"] == 0:
+                    if _coder_can_retry(self, app, attempt):
+                        self.comment_issue(issue_id, "QA passed and there is no commit. The coder gets another pass.")
+                        prompt = _coder_retry_prompt(issue, "QA passed. You have not committed a change. Make the change and commit it on this branch.")
+                        continue
+                    note = "QA passed. The coder made no commit, so nothing was merged."
+                    self._note_coder_stopped(app["id"], issue_id, note)
+                    self.comment_issue(issue_id, note)
+                    return {"issue_id": issue_id, "deployed": False, "qa": qa}
+                pushed = _git(Path(workspace), ["push", "-u", "origin", branch], platform_secret(self, "github_token"))
+                if not pushed["ok"]:
+                    note = "The branch did not push, so nothing was merged.\n\n" + pushed["output"][-500:]
+                    self._note_coder_stopped(app["id"], issue_id, note)
+                    self.comment_issue(issue_id, note)
+                    return {"issue_id": issue_id, "deployed": False, "qa": qa}
+            break
         pull = self.execute_tool("github_issue", {
             "action": "open_pr",
             "title": issue["title"],
@@ -974,6 +974,12 @@ def resume_pytest_blocked(fleet: Fleet) -> list[dict]:
             if not qa["passed"] and _qa_environment_blocked(output):
                 pending.append(row["id"])
                 continue
+            if not qa["passed"] and "made no commit" in output:
+                prior = conn.execute("SELECT output FROM qa_runs WHERE issue_id=?", (row["id"],)).fetchall()
+                stops = sum(1 for item in prior if "made no commit" in (item["output"] or ""))
+                if stops < 2:
+                    pending.append(row["id"])
+                continue
             if qa["passed"]:
                 deployed = conn.execute("SELECT id FROM deploys WHERE issue_id=? LIMIT 1", (row["id"],)).fetchone()
                 if not deployed:
@@ -992,6 +998,38 @@ def resume_pytest_blocked(fleet: Fleet) -> list[dict]:
                 print(f"[jops] could not comment on issue {issue_id}: {comment_error}")
             results.append({"issue_id": issue_id, "deployed": False, "error": str(exc)})
     return results
+
+
+def _coder_can_retry(fleet, app: dict, attempt: int) -> bool:
+    if attempt + 1 >= CODER_ATTEMPTS:
+        return False
+    if not app.get("coder_edits"):
+        return False
+    return bool(fleet.get_secret("ANTHROPIC_API_KEY") or fleet.get_secret("anthropic_api_key"))
+
+
+def _coder_prompt(issue: dict, private_context: str | None) -> str:
+    private = ""
+    if private_context:
+        private = (
+            "\n\nSlack thread for this run only. Do not copy it into a file, a commit, a comment, "
+            "a pull request, or the issue.\n\n" + private_context[:8000]
+        )
+    return (
+        "Fix this issue on the current branch. Read the logs before editing. "
+        "Choose the change that makes the next run do the job: the prompt, a skill, or the code. "
+        "Do not special-case one ticket or one sentence. "
+        "Commit the change on this branch. Do not commit on the default branch.\n\n"
+        f"{issue['title']}\n\n{issue.get('body') or ''}{private}"
+    )
+
+
+def _coder_retry_prompt(issue: dict, reason: str) -> str:
+    return (
+        f"{reason}\n\n"
+        "This is another pass on the same branch. Commit the change. Do not commit on the default branch.\n\n"
+        f"{issue['title']}\n\n{issue.get('body') or ''}"
+    )
 
 
 def suite_directory(app: dict) -> str:

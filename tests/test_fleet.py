@@ -815,6 +815,63 @@ class FleetTest(unittest.TestCase):
         self.assertEqual(kept["checkout"], self.tmp.name)
         self.assertEqual(kept["suite_cwd"], self.tmp.name)
 
+    def test_a_failed_suite_is_handed_back_to_the_coder(self):
+        prompts = []
+        app = self.fleet.get_app("rivet")
+        app["coder_edits"] = True
+        app["checkout"] = None
+        app["suite_cwd"] = self.tmp.name
+        app["suite_command"] = "python3 -c 'import sys; sys.exit(1)'"
+        self.fleet.save_app(app)
+        self.fleet.put_secret("ANTHROPIC_API_KEY", "test-key")
+
+        def run_agent(agent_id, message, scripted_calls=None):
+            prompts.append(message)
+            if len(prompts) > 1:
+                current = self.fleet.get_app("rivet")
+                current["suite_command"] = "python3 -c 'import sys; sys.exit(0)'"
+                self.fleet.save_app(current)
+            return {"message": "edited"}
+
+        self.fleet.run_agent = run_agent
+        issue = self.fleet.report_issue("rivet", "Jarvis missed", "review")
+        result = self.fleet.run_coder(issue["id"])
+        self.assertEqual(len(prompts), 2)
+        self.assertIn("QA failed", prompts[1])
+        self.assertTrue(result["deployed"], result)
+        comments = [row["body"] for row in self.fleet._github_override.comments]
+        self.assertIn("QA failed. The coder gets another pass.", comments)
+
+    def test_a_no_commit_stop_is_resumed_once(self):
+        from fleet.core import resume_pytest_blocked
+        app = self.fleet.get_app("rivet")
+        app["coder_edits"] = False
+        app["checkout"] = None
+        app["suite_cwd"] = self.tmp.name
+        app["suite_command"] = "python3 -c 'import sys; sys.exit(0)'"
+        self.fleet.save_app(app)
+        once = self.fleet.report_issue("rivet", "Needs a commit", "review")
+        self.fleet.set_stage(once["id"], "in_progress")
+        twice = self.fleet.report_issue("rivet", "Already retried", "review")
+        self.fleet.set_stage(twice["id"], "in_progress")
+        note = "QA passed. The coder made no commit, so nothing was merged."
+        with self.fleet._conn() as conn:
+            conn.execute(
+                "INSERT INTO qa_runs(app_id, issue_id, passed, output) VALUES(?,?,?,?)",
+                ("rivet", once["id"], 0, note),
+            )
+            conn.execute(
+                "INSERT INTO qa_runs(app_id, issue_id, passed, output) VALUES(?,?,?,?)",
+                ("rivet", twice["id"], 0, note),
+            )
+            conn.execute(
+                "INSERT INTO qa_runs(app_id, issue_id, passed, output) VALUES(?,?,?,?)",
+                ("rivet", twice["id"], 0, note),
+            )
+        resume_pytest_blocked(self.fleet)
+        self.assertEqual(self.fleet.get_issue(once["id"])["stage"], "closed")
+        self.assertEqual(self.fleet.get_issue(twice["id"])["stage"], "in_progress")
+
     def test_a_branch_with_no_commit_is_not_opened_and_a_refused_pull_is_reported(self):
         import io
         import urllib.error

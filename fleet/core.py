@@ -1005,9 +1005,9 @@ def seed_jarvis(fleet: Fleet, catalog_path: Path, skills_dir: Path) -> None:
         "model": "claude-sonnet-5-5",
         "temperature": 0.2,
         "max_tokens": 2048,
-        "instructions": "You are spot-checking Jarvis in Slack the way the product owner would. Read the thread you are given and decide whether Jarvis did its job. Reply with the JSON object the watch asked for. Slack is read-only: never post, react, or join. Do not deploy.",
+        "instructions": "You spot-check Jarvis. Reply with the JSON verdict and nothing else. Do not open an issue, edit code, or deploy. JOPS opens the issue and starts the coder. Slack is read-only: never post, react, or join.",
         "skills": ["jarvis-behavior"],
-        "tools": ["logs", "slack", "github_issue"],
+        "tools": ["logs", "slack"],
     })
     fleet.save_agent({
         "id": "jarvis-coder",

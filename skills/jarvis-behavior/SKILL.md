@@ -1,6 +1,6 @@
 ---
 name: jarvis-behavior
-description: Decide whether Jarvis did its job in Slack, and when it did not, change the prompt, a skill, or the code so the next reply does. Use when a review of the engineering channel, a direct message, or a scheduled-job failure is in front of you.
+description: The job Jarvis is supposed to do in Slack, and what counts as a miss. Use when judging a thread or deciding how a reply should have gone.
 ---
 
 # Jarvis behavior
@@ -29,10 +29,4 @@ The reply that does the job creates the ticket in TSP with the AIAuto label, the
 
 ## When you are reviewing
 
-Say whether the newest Jarvis reply did that job. Describe what you saw and what the job required. Do not propose a canned edit. Slack is read-only. Do not post, react, or join a channel.
-
-## When you are fixing
-
-Pick the change that will make the next reply do the job. That may be the prompt, a skill, or the code. A scheduled-job traceback is a code bug on the service that crashed. A direct message that stops on an auth error is a stuck job: finish it or surface the real blocker, and do not add another request for someone to sign in.
-
-Deploy only after QA passes. Never commit on the default branch. Do not special-case one ticket or one sentence.
+Say whether the newest Jarvis reply did that job. Describe what you saw and what the job required. Do not propose an edit, open an issue, or deploy. Slack is read-only. Do not post, react, or join a channel.

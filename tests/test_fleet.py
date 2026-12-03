@@ -716,7 +716,7 @@ class FleetTest(unittest.TestCase):
         seed_jarvis(self.fleet, root / "fleet" / "catalogs" / "jarvis.json", root / "skills")
         app = self.fleet.get_app("jarvis")
         self.assertEqual(app["coder_agent"], "jarvis-coder")
-        self.assertEqual(self.fleet.get_agent("jarvis-reviewer")["tools"], ["logs", "slack", "github_issue"])
+        self.assertEqual(self.fleet.get_agent("jarvis-reviewer")["tools"], ["logs", "slack"])
         self.fleet.put_secret("RENDER_SERVICE", "srv_rivet")
         self.fleet.put_secret("SLACK_USER_TOKEN", "xoxp-jonathan")
         self.assertEqual(render_service_id(self.fleet, app), "")

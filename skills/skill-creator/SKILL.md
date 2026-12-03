@@ -24,6 +24,8 @@ Then add files with `action=write`:
 
 `action=list` shows the files. `action=resource` reads one. `str_replace` and `insert` edit a file. `old_str` must match once. `delete` removes a file and cannot remove SKILL.md.
 
+You can read and edit any skill. Do not grant the skill to yourself in order to open it.
+
 After it is saved, grant the skill to an agent with `agent_manager` when the person wants that agent to use it.
 
 A skill is a SKILL.md record plus an optional `scripts/main.py`. The markdown is the instructions. The script is the only code that receives credentials.

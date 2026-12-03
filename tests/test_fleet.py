@@ -693,6 +693,15 @@ class FleetTest(unittest.TestCase):
         }, coder)
         self.assertFalse(refused["ok"])
         self.assertIn("skill-creator", refused["output"])
+        opened = self.fleet.execute_tool("skill_resource", {"skill_name": "git-reader", "action": "resource", "path": "SKILL.md"}, general)
+        self.assertTrue(opened["ok"], opened["output"])
+        self.assertNotIn("git-reader", general.get("skills") or [])
+        self.fleet.execute_tool("agent_manager", {
+            "action": "update",
+            "agent_id": "general",
+            "skills": '["agent-creator", "skill-creator", "database-read"]',
+        }, general)
+        self.assertIn("database-read", general["skills"])
 
     def test_jarvis_is_a_second_product_and_does_not_use_rivet_render(self):
         from fleet.core import seed_jarvis

@@ -98,14 +98,15 @@ def _resource(fleet, tool_input: dict, agent: dict) -> dict:
     action = (tool_input.get("action") or "").strip()
     skill_name = (tool_input.get("skill_name") or "").strip()
     allowed = set(agent.get("skills") or [])
+    creator = "skill-creator" in allowed
     if action in _EDIT_ACTIONS:
-        if "skill-creator" not in allowed:
+        if not creator:
             return {"ok": False, "output": "This agent does not carry skill-creator."}
         try:
             return _edit_skill(fleet, action, skill_name, tool_input)
         except ValueError as exc:
             return {"ok": False, "output": str(exc)}
-    if skill_name not in allowed:
+    if skill_name not in allowed and not (creator and action in {"list", "resource"}):
         return {"ok": False, "output": "This agent does not carry that skill."}
     if action == "list":
         files = ["SKILL.md", *_files(fleet, skill_name)]

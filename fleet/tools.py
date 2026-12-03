@@ -246,6 +246,9 @@ def _agent_manager(fleet, tool_input: dict, agent: dict) -> dict:
             if "tools" in tool_input and tool_input.get("tools") is not None:
                 fields["tools"] = _as_list(tool_input.get("tools")) or []
             saved = create_agent(fleet, fields, replace=True)
+            if saved["id"] == agent.get("id"):
+                agent.clear()
+                agent.update(saved)
             if new_name and new_name != agent_id:
                 _rename_agent(fleet, agent_id, new_name)
                 saved = fleet.get_agent(new_name)

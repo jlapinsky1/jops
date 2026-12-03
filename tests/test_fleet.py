@@ -904,6 +904,45 @@ class FleetTest(unittest.TestCase):
         self.assertIn("note.txt", conflicted_files(str(work)))
         self.assertIn("<<<<<<<", (work / "note.txt").read_text())
 
+    def test_a_stale_base_branch_is_merged_on_the_next_try(self):
+        from fleet.core import MemoryGitHub
+        app = self.fleet.get_app("rivet")
+        app["coder_edits"] = True
+        app["checkout"] = None
+        app["suite_cwd"] = self.tmp.name
+        app["suite_command"] = "python3 -c 'import sys; sys.exit(0)'"
+        self.fleet.save_app(app)
+
+        class StaleThenMerge(MemoryGitHub):
+            def __init__(self):
+                super().__init__()
+                self.calls = 0
+
+            def merge_pull(self, repo, number):
+                self.calls += 1
+                if self.calls == 1:
+                    return {
+                        "merged": False,
+                        "error": 'HTTP 405: {"message":"Base branch was modified. Review and try the merge again."}',
+                    }
+                return super().merge_pull(repo, number)
+
+        github = StaleThenMerge()
+        self.fleet._github_override = github
+        slept = []
+        import fleet.core as core
+        original = core.time.sleep
+        core.time.sleep = lambda seconds: slept.append(seconds)
+        try:
+            issue = self.fleet.report_issue("rivet", "Needs a merge", "review")
+            result = self.fleet.run_coder(issue["id"])
+        finally:
+            core.time.sleep = original
+        self.assertEqual(github.calls, 2)
+        self.assertEqual(slept, [3])
+        self.assertTrue(result["deployed"], result)
+        self.assertEqual(self.fleet.get_issue(issue["id"])["stage"], "closed")
+
     def test_a_pull_request_that_did_not_deploy_is_resumed(self):
         from fleet.core import resume_pytest_blocked
         app = self.fleet.get_app("rivet")

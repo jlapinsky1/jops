@@ -13,6 +13,7 @@ from contextlib import contextmanager
 import os
 import re
 import shlex
+import time
 import sqlite3
 import subprocess
 import urllib.error
@@ -942,13 +943,22 @@ class Fleet:
                 return {"issue_id": issue_id, "deployed": False, "qa": qa, "pull": pull}
             repo = app.get("github_repo") or _repo_from_remote(app.get("git_remote", ""))
             merged = {"merged": False, "error": "The pull request was not merged."}
-            for merge_try in range(2):
+            updated = False
+            stale_tries = 0
+            while stale_tries < 4:
                 try:
                     merged = self._github_for_app(app).merge_pull(repo, int(number))
                 except Exception as exc:
                     merged = {"merged": False, "error": str(exc)}
-                if merged.get("merged") or merge_try == 1 or not workspace:
+                if merged.get("merged"):
                     break
+                if merge_is_stale(merged) and stale_tries < 3:
+                    stale_tries += 1
+                    time.sleep(3)
+                    continue
+                if updated or not workspace:
+                    break
+                updated = True
                 self.comment_issue(issue_id, "The pull request conflicts with the default branch. Updating the branch and trying again.")
                 brought = bring_base_into_branch(workspace, branch, base, platform_secret(self, "github_token"))
                 if brought.get("conflicts"):
@@ -1028,6 +1038,12 @@ def resume_pytest_blocked(fleet: Fleet) -> list[dict]:
             output = qa["output"] or ""
             if not qa["passed"] and _qa_environment_blocked(output):
                 pending.append(row["id"])
+                continue
+            if not qa["passed"] and "Base branch was modified" in output:
+                prior = conn.execute("SELECT output FROM qa_runs WHERE issue_id=?", (row["id"],)).fetchall()
+                stops = sum(1 for item in prior if "Base branch was modified" in (item["output"] or ""))
+                if stops < 2:
+                    pending.append(row["id"])
                 continue
             if not qa["passed"] and "made no commit" in output:
                 prior = conn.execute("SELECT output FROM qa_runs WHERE issue_id=?", (row["id"],)).fetchall()
@@ -1347,6 +1363,11 @@ def branch_commit_count(workspace: str, branch: str, base: str) -> dict:
     except ValueError:
         count = 0
     return {"ok": True, "count": count, "output": counted["output"]}
+
+
+def merge_is_stale(merged: dict) -> bool:
+    """GitHub says this when the default branch moved after the pull request was prepared."""
+    return "Base branch was modified" in str(merged.get("error") or "")
 
 
 def conflicted_files(workspace: str) -> str:

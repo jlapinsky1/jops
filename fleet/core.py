@@ -12,6 +12,7 @@ import json
 from contextlib import contextmanager
 import os
 import re
+import shlex
 import sqlite3
 import subprocess
 import urllib.error
@@ -772,9 +773,11 @@ class Fleet:
     def run_qa(self, app_id: str, issue_id: int | None = None) -> dict:
         app = self.get_app(app_id)
         command = app.get("suite_command")
-        cwd = app.get("suite_cwd") or app.get("checkout") or "."
+        directory = suite_directory(app)
         if not command:
             result = {"passed": False, "output": "No suite_command on this app."}
+        elif not directory:
+            result = {"passed": False, "output": "QA did not run. This product has no checkout on this machine."}
         else:
             from fleet.vault import redact, user_variables
 
@@ -782,8 +785,8 @@ class Fleet:
             env = self.scrub_env()
             env.update(granted)
             proc = subprocess.run(
-                ["bash", "-lc", command],
-                cwd=cwd,
+                ["bash", "-c", f"cd {shlex.quote(directory)} && {command}"],
+                cwd=directory,
                 capture_output=True,
                 text=True,
                 timeout=600,
@@ -925,7 +928,7 @@ def resume_pytest_blocked(fleet: Fleet) -> list[dict]:
                 "SELECT passed, output FROM qa_runs WHERE issue_id=? ORDER BY id DESC LIMIT 1",
                 (row["id"],),
             ).fetchone()
-            if qa and not qa["passed"] and "No module named pytest" in (qa["output"] or ""):
+            if qa and not qa["passed"] and _qa_environment_blocked(qa["output"] or ""):
                 pending.append(row["id"])
     results = []
     for issue_id in pending:
@@ -937,6 +940,38 @@ def resume_pytest_blocked(fleet: Fleet) -> list[dict]:
             print(f"[jops] resume of issue {issue_id} failed: {exc}")
             results.append({"issue_id": issue_id, "deployed": False, "error": str(exc)})
     return results
+
+
+def suite_directory(app: dict) -> str:
+    """Where the suite runs. A catalog dot does not mean the JOPS process directory."""
+    raw = app.get("suite_cwd") or ""
+    checkout = app.get("checkout") or ""
+    if raw not in ("", ".") and Path(raw).is_dir():
+        return str(Path(raw).resolve())
+    if checkout and Path(checkout).is_dir():
+        return str(Path(checkout).resolve())
+    return ""
+
+
+def _qa_environment_blocked(output: str) -> bool:
+    return "No module named pytest" in output or "file or directory not found" in output
+
+
+def _keep_checkout(fleet: Fleet, catalog: dict) -> None:
+    """Seeding the catalog must not forget the clone QA and the coder edit."""
+    try:
+        current = fleet.get_app(catalog["id"])
+    except KeyError:
+        return
+    checkout = current.get("checkout") or ""
+    if not checkout or not Path(checkout).is_dir():
+        return
+    catalog["checkout"] = checkout
+    suite = current.get("suite_cwd") or ""
+    if suite not in ("", ".") and Path(suite).is_dir():
+        catalog["suite_cwd"] = suite
+    else:
+        catalog["suite_cwd"] = checkout
 
 
 def _scrub_text(message: dict, scrub) -> None:
@@ -1003,6 +1038,8 @@ def seed_rivet(fleet: Fleet, catalog_path: Path, skills_dir: Path, checkout: str
     if checkout:
         catalog["checkout"] = checkout
         catalog["suite_cwd"] = checkout
+    else:
+        _keep_checkout(fleet, catalog)
     fleet.save_app(catalog)
     fleet.save_agent({
         "id": "general",
@@ -1053,6 +1090,7 @@ def seed_jarvis(fleet: Fleet, catalog_path: Path, skills_dir: Path) -> None:
     catalog["coder_agent"] = "jarvis-coder"
     catalog["qa_agent"] = "jarvis-reviewer"
     catalog["github_repo"] = _repo_from_remote(catalog["git_remote"])
+    _keep_checkout(fleet, catalog)
     fleet.save_app(catalog)
     fleet.save_agent({
         "id": "jarvis-reviewer",

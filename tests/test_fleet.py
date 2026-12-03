@@ -781,9 +781,39 @@ class FleetTest(unittest.TestCase):
                 "INSERT INTO qa_runs(app_id, issue_id, passed, output) VALUES(?,?,?,?)",
                 ("rivet", other["id"], 0, "AssertionError"),
             )
+        missing = self.fleet.report_issue("rivet", "Suite path", "review")
+        self.fleet.set_stage(missing["id"], "in_progress")
+        with self.fleet._conn() as conn:
+            conn.execute(
+                "INSERT INTO qa_runs(app_id, issue_id, passed, output) VALUES(?,?,?,?)",
+                ("rivet", missing["id"], 0, "ERROR: file or directory not found: jarvis-backend/tests/test_slack_identity.py"),
+            )
         resume_pytest_blocked(self.fleet)
         self.assertEqual(self.fleet.get_issue(issue["id"])["stage"], "closed")
+        self.assertEqual(self.fleet.get_issue(missing["id"])["stage"], "closed")
         self.assertEqual(self.fleet.get_issue(other["id"])["stage"], "in_progress")
+
+    def test_qa_uses_the_checkout_when_the_catalog_cwd_is_dot(self):
+        from fleet.core import seed_jarvis
+        marker = Path(self.tmp.name) / "marker"
+        marker.write_text("here")
+        app = self.fleet.get_app("rivet")
+        app["checkout"] = self.tmp.name
+        app["suite_cwd"] = "."
+        app["suite_command"] = "python3 -c 'import pathlib,sys; sys.exit(0 if pathlib.Path(\"marker\").exists() else 1)'"
+        self.fleet.save_app(app)
+        result = self.fleet.run_qa("rivet")
+        self.assertTrue(result["passed"], result["output"])
+        root = Path(__file__).resolve().parents[1]
+        seed_jarvis(self.fleet, root / "fleet" / "catalogs" / "jarvis.json", root / "skills")
+        jarvis = self.fleet.get_app("jarvis")
+        jarvis["checkout"] = self.tmp.name
+        jarvis["suite_cwd"] = "."
+        self.fleet.save_app(jarvis)
+        seed_jarvis(self.fleet, root / "fleet" / "catalogs" / "jarvis.json", root / "skills")
+        kept = self.fleet.get_app("jarvis")
+        self.assertEqual(kept["checkout"], self.tmp.name)
+        self.assertEqual(kept["suite_cwd"], self.tmp.name)
 
     def test_slack_watch_uses_the_reviewer_and_does_not_rejudge(self):
         from fleet.core import seed_jarvis

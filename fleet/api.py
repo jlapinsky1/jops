@@ -385,7 +385,7 @@ def build_default_app() -> FastAPI:
     token = __import__("os").environ.get("JOPS_INTAKE_TOKEN")
     if token:
         fleet.put_secret("intake_token", token)
-    from fleet.core import resume_pytest_blocked, seed_jarvis, seed_rivet, sync_production_checkout
+    from fleet.core import fill_resolutions, resume_pytest_blocked, seed_jarvis, seed_rivet, sync_production_checkout
     skills = root / "skills"
     rivet = root / "fleet" / "catalogs" / "rivet.json"
     jarvis = root / "fleet" / "catalogs" / "jarvis.json"
@@ -398,6 +398,9 @@ def build_default_app() -> FastAPI:
     from fleet.watch import scrub_saved_threads, start_slack_watch
     scrub_saved_threads(fleet)
     start_slack_watch(fleet)
+    __import__("threading").Thread(
+        target=fill_resolutions, args=(fleet,), name="jops-resolutions", daemon=True,
+    ).start()
     __import__("threading").Thread(
         target=resume_pytest_blocked, args=(fleet,), name="jops-coder-resume", daemon=True,
     ).start()

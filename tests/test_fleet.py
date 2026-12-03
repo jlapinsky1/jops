@@ -891,6 +891,49 @@ class FleetTest(unittest.TestCase):
         closed = [row for row in self.fleet._github_override.issues if row["number"] == issue["github_number"]]
         self.assertEqual(closed[0]["state"], "closed")
 
+    def test_a_merged_change_is_explained_on_the_issue(self):
+        origin = Path(self.tmp.name) / "origin.git"
+        work = Path(self.tmp.name) / "work"
+        subprocess.run(["git", "init", "--bare", str(origin)], check=True, capture_output=True)
+        subprocess.run(["git", "init", "-b", "master", str(work)], check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=work, check=True)
+        subprocess.run(["git", "config", "user.name", "t"], cwd=work, check=True)
+        (work / "a.txt").write_text("a")
+        subprocess.run(["git", "add", "a.txt"], cwd=work, check=True)
+        subprocess.run(["git", "commit", "-m", "init"], cwd=work, check=True, capture_output=True)
+        subprocess.run(["git", "remote", "add", "origin", str(origin)], cwd=work, check=True)
+        subprocess.run(["git", "push", "-u", "origin", "master"], cwd=work, check=True, capture_output=True)
+        app = self.fleet.get_app("rivet")
+        app["coder_edits"] = True
+        app["checkout"] = str(work)
+        app["suite_cwd"] = str(work)
+        app["suite_command"] = "python3 -c 'import sys; sys.exit(0)'"
+        app["default_branch"] = "master"
+        self.fleet.save_app(app)
+        issue = self.fleet.report_issue("rivet", "Preflight missed the Jira URL", "Jira check failed")
+        branch = f"jops/issue-{issue['github_number']}"
+        subprocess.run(["git", "checkout", "-b", branch], cwd=work, check=True, capture_output=True)
+        (work / "tasks.py").write_text("jira_url = JIRA_SERVER_URL\n")
+        subprocess.run(["git", "add", "tasks.py"], cwd=work, check=True)
+        subprocess.run(
+            ["git", "commit", "-m", "Accept JIRA_SERVER_URL in the preflight check."],
+            cwd=work, check=True, capture_output=True,
+        )
+        result = self.fleet.run_coder(issue["id"])
+        self.assertTrue(result["deployed"], result)
+        resolution = self.fleet.get_issue(issue["id"])["resolution"]
+        self.assertTrue(resolution.startswith("changed\n"), resolution)
+        self.assertIn("JIRA_SERVER_URL", resolution)
+        self.assertIn("tasks.py", resolution)
+
+    def test_a_generic_commit_message_still_names_the_file(self):
+        from fleet.core import _plain_change
+        text = _plain_change(
+            "commit: Apply the fix left uncommitted on this branch.\n"
+            "diff --git a/jarvis-backend/tools/qrt_tools.py b/jarvis-backend/tools/qrt_tools.py\n"
+        )
+        self.assertEqual(text, "Files changed: jarvis-backend/tools/qrt_tools.py")
+
     def test_a_preflight_failure_stays_open_when_there_is_no_code_change(self):
         origin = Path(self.tmp.name) / "origin.git"
         work = Path(self.tmp.name) / "work"
@@ -916,6 +959,7 @@ class FleetTest(unittest.TestCase):
         result = self.fleet.run_coder(issue["id"])
         self.assertFalse(result["deployed"])
         self.assertEqual(self.fleet.get_issue(issue["id"])["stage"], "in_progress")
+        self.assertTrue(self.fleet.get_issue(issue["id"])["resolution"].startswith("human\n"))
         comments = [row["body"] for row in self.fleet._github_override.comments]
         self.assertTrue(any("still open" in body for body in comments))
         remote = [row for row in self.fleet._github_override.issues if row["number"] == issue["github_number"]]

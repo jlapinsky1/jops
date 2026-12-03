@@ -209,6 +209,36 @@ class LiveGitHub:
             return {"deleted": False, "error": f"HTTP {exc.code}: {detail}"}
         return {"deleted": True, "branch": branch}
 
+    def issue_comments(self, repo: str, number: int) -> list:
+        try:
+            data = self._request("GET", f"/repos/{repo}/issues/{number}/comments?per_page=20")
+        except urllib.error.HTTPError:
+            return []
+        if not isinstance(data, list):
+            return []
+        return [{"body": row.get("body") or ""} for row in data if isinstance(row, dict)]
+
+    def pull_commits(self, repo: str, number: int) -> list:
+        try:
+            data = self._request("GET", f"/repos/{repo}/pulls/{number}/commits?per_page=10")
+        except urllib.error.HTTPError:
+            return []
+        if not isinstance(data, list):
+            return []
+        return [((row.get("commit") or {}).get("message") or "").split("\n", 1)[0] for row in data if isinstance(row, dict)]
+
+    def pull_files(self, repo: str, number: int) -> list:
+        try:
+            data = self._request("GET", f"/repos/{repo}/pulls/{number}/files?per_page=20")
+        except urllib.error.HTTPError:
+            return []
+        if not isinstance(data, list):
+            return []
+        return [
+            {"filename": row.get("filename") or "", "patch": (row.get("patch") or "")[:2000]}
+            for row in data if isinstance(row, dict)
+        ]
+
     def list_issues(self, repo: str, state: str = "open") -> list:
         if state not in {"open", "closed", "all"}:
             state = "open"
@@ -365,6 +395,7 @@ class Fleet:
                 """
             )
             _ensure_session_columns(conn)
+            _ensure_issue_columns(conn)
 
     def put_secret(self, name: str, value: str) -> None:
         if name.strip() in {".env", ".env.local"} or name.endswith(".env"):
@@ -480,6 +511,11 @@ class Fleet:
         issue = self.get_issue(issue_id)
         self._email_stage(issue, "opened")
         return issue
+
+    def set_resolution(self, issue_id: int, kind: str, text: str) -> None:
+        body = f"{kind}\n{(text or '').strip()}".strip()
+        with self._conn() as conn:
+            conn.execute("UPDATE issues SET resolution=? WHERE id=?", (body, issue_id))
 
     def get_issue(self, issue_id: int) -> dict:
         with self._conn() as conn:
@@ -949,6 +985,7 @@ class Fleet:
                             note += "\n\n" + said[:1500]
                         self._note_coder_stopped(app["id"], issue_id, note)
                         self.comment_issue(issue_id, note)
+                        self.set_resolution(issue_id, "human", note)
                         return {"issue_id": issue_id, "deployed": False, "qa": qa}
                     note = (
                         "QA passed. The coder made no commit. "
@@ -958,6 +995,7 @@ class Fleet:
                         note += "\n\n" + said[:1500]
                     self._note_coder_stopped(app["id"], issue_id, note)
                     self.comment_issue(issue_id, note)
+                    self.set_resolution(issue_id, "closed", note)
                     drop_issue_branch(workspace, branch, base)
                     self.set_stage(issue_id, "closed")
                     return {"issue_id": issue_id, "deployed": False, "qa": qa, "closed": True}
@@ -977,6 +1015,7 @@ class Fleet:
         }, agent)
         self.set_stage(issue_id, "pull_request")
         commit_id = None
+        material = ""
         if app.get("coder_edits"):
             opened_pull = pull.get("pull") or {}
             number = opened_pull.get("number")
@@ -1031,6 +1070,8 @@ class Fleet:
                 self.comment_issue(issue_id, note)
                 return {"issue_id": issue_id, "deployed": False, "qa": qa, "pull": pull}
             commit_id = merged.get("sha")
+            if workspace:
+                material = change_material(workspace, branch, base)
             removed = self._github_for_app(app).delete_branch(repo, branch)
             if not removed.get("deleted"):
                 self.comment_issue(issue_id, "The merged branch was not deleted.\n\n" + str(removed.get("error") or "")[:500])
@@ -1043,7 +1084,13 @@ class Fleet:
         self.set_stage(issue_id, "deployed")
         opened = (pull.get("pull") or {})
         link = opened.get("html_url") or f"pull #{opened.get('number')}"
-        self.comment_issue(issue_id, f"QA passed and the deploy finished. {link}")
+        resolution = explain_change(self, material)
+        if resolution:
+            self.set_resolution(issue_id, "changed", resolution)
+        note = f"QA passed and the deploy finished. {link}"
+        if resolution:
+            note += "\n\n" + resolution
+        self.comment_issue(issue_id, note)
         self.set_stage(issue_id, "closed")
         return {"issue_id": issue_id, "deployed": True, "qa": qa, "pull": pull}
 
@@ -1190,6 +1237,12 @@ def _scrub_text(message: dict, scrub) -> None:
         for block in content:
             if block.get("type") == "text":
                 block["text"] = scrub(block.get("text") or "")
+
+
+def _ensure_issue_columns(conn) -> None:
+    existing = {row[1] for row in conn.execute("PRAGMA table_info(issues)")}
+    if "resolution" not in existing:
+        conn.execute("ALTER TABLE issues ADD COLUMN resolution TEXT")
 
 
 def _ensure_session_columns(conn) -> None:
@@ -1398,6 +1451,140 @@ def sync_production_checkout(fleet: Fleet, app_id: str, checkouts: Path) -> dict
     app["suite_cwd"] = checkout
     fleet.save_app(app)
     return {"aligned": True, "path": checkout, "branch": branch, "commit": commit["output"].strip()}
+
+
+def change_material(workspace: str, branch: str, base: str) -> str:
+    """Commit subjects and the diff, captured before the fix branch is deleted."""
+    cwd = Path(workspace)
+    log = _git(cwd, ["log", "--format=%s", f"origin/{base}..{branch}"])
+    diff = _git(cwd, ["diff", "--unified=3", f"origin/{base}...{branch}"])
+    subjects = [line.strip() for line in (log.get("output") or "").splitlines() if line.strip()]
+    lines = [f"commit: {subject}" for subject in subjects]
+    patch = (diff.get("output") or "").strip()
+    if patch:
+        lines.append(patch[:6000])
+    return "\n".join(lines).strip()
+
+
+def explain_change(fleet: Fleet, material: str) -> str:
+    """Plain sentences for the incident card. A missing model key still names the commits and files."""
+    text = (material or "").strip()
+    if not text:
+        return ""
+    key = fleet.get_secret("ANTHROPIC_API_KEY") or fleet.get_secret("anthropic_api_key")
+    if not key:
+        return _plain_change(text)
+    try:
+        data = fleet._anthropic(
+            "Explain a merged code change for the person who owns the product. "
+            "Write two or three plain sentences. Say what behavior changed and name the files. "
+            "If a person still has to set a credential or take a step outside the code, say that step first. "
+            "Do not quote the diff. Do not mention commit hashes.",
+            [],
+            [{"role": "user", "content": text[:8000]}],
+            key,
+            model="claude-haiku-5-5",
+            max_tokens=400,
+        )
+    except Exception:
+        return _plain_change(text)
+    parts = [
+        block.get("text") or ""
+        for block in (data.get("content") or [])
+        if isinstance(block, dict) and block.get("type") == "text"
+    ]
+    explained = "\n".join(part for part in parts if part).strip()
+    return explained or _plain_change(text)
+
+
+def _plain_change(material: str) -> str:
+    subjects = []
+    files = []
+    for line in material.splitlines():
+        if line.startswith("commit: "):
+            subject = line[len("commit: "):].strip()
+            if subject and "left uncommitted" not in subject and not subject.startswith("Merge "):
+                subjects.append(subject)
+        if line.startswith("diff --git "):
+            parts = line.split()
+            if parts:
+                files.append(parts[-1].removeprefix("b/"))
+    unique_files = list(dict.fromkeys(files))
+    if subjects:
+        text = " ".join(subjects)
+        if unique_files:
+            text += " Files: " + ", ".join(unique_files)
+        return text
+    if unique_files:
+        return "Files changed: " + ", ".join(unique_files)
+    return ""
+
+
+def fill_resolutions(fleet: Fleet) -> int:
+    """Write a card note for issues that already merged before the note existed."""
+    with fleet._conn() as conn:
+        rows = conn.execute(
+            """SELECT id FROM issues
+               WHERE github_number IS NOT NULL AND (resolution IS NULL OR resolution = '')
+               ORDER BY id DESC LIMIT 15"""
+        ).fetchall()
+    filled = 0
+    for row in rows:
+        issue = fleet.get_issue(row["id"])
+        app = fleet.get_app(issue["app_id"])
+        github = fleet._github_for_app(app)
+        if not hasattr(github, "issue_comments"):
+            continue
+        try:
+            comments = github.issue_comments(issue["repo"], issue["github_number"])
+        except Exception as exc:
+            print(f"[jops] resolution for issue {issue['id']} failed: {exc}")
+            continue
+        number = _pull_number(comments)
+        if number:
+            text = explain_change(fleet, _pull_material(github, issue["repo"], number))
+            if text:
+                fleet.set_resolution(issue["id"], "changed", text)
+                filled += 1
+            continue
+        human = _human_comment(comments)
+        if human:
+            fleet.set_resolution(issue["id"], "human", human)
+            filled += 1
+    return filled
+
+
+def _pull_number(comments: list) -> int | None:
+    for comment in comments:
+        match = re.search(r"/pull/(\d+)", comment.get("body") or "")
+        if match:
+            return int(match.group(1))
+    return None
+
+
+def _human_comment(comments: list) -> str:
+    for comment in reversed(comments):
+        body = comment.get("body") or ""
+        if "still open" in body or "Renew the credential" in body:
+            return body[:1500]
+    return ""
+
+
+def _pull_material(github, repo: str, number: int) -> str:
+    try:
+        commits = github.pull_commits(repo, number)
+        files = github.pull_files(repo, number)
+    except Exception:
+        return ""
+    lines = [f"commit: {subject}" for subject in commits if subject]
+    for item in files:
+        name = item.get("filename") or ""
+        if name:
+            lines.append(f"diff --git a/{name} b/{name}")
+        patch = item.get("patch") or ""
+        if patch:
+            lines.append(patch)
+    return "\n".join(lines)[:8000]
 
 
 def commit_worktree(workspace: str, branch: str) -> dict:

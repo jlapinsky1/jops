@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import type { DisplayMessage, Snapshot } from '../api'
 import { createChatSession, createWebhook, deleteChatSession, deleteVariable, deleteWebhook, rotateWebhook, runSkill, saveAgent, saveSkill, saveVariable, saveWebhook, sendChatMessage, setChatAgent } from '../api'
-import { inScope, productName, stageLabel, unavailable } from '../model'
+import { inScope, productName, resolutionView, stageLabel, unavailable } from '../model'
 
 type CredentialDraft = { id: number; name: string; value: string }
 
@@ -577,6 +577,7 @@ export function IncidentsPage({ snap, scope }: { snap: Snapshot; scope: string }
   const emails = snap.emails.filter(email => email.issue_id === issue?.id)
   const runs = snap.qa_runs.filter(run => run.issue_id === issue?.id)
   const deploys = snap.deploys.filter(deploy => deploy.issue_id === issue?.id)
+  const resolution = resolutionView(issue?.resolution)
   const product = scope === 'all' ? 'every product' : productName(snap, scope)
   return (
     <>
@@ -619,7 +620,18 @@ export function IncidentsPage({ snap, scope }: { snap: Snapshot; scope: string }
             <h2>{issue.title}</h2>
             <span className="pill purple">{stageLabel(issue.stage)}</span>
           </div>
-          <p style={{ whiteSpace: 'pre-wrap' }}>{issue.body}</p>
+          {resolution ? (
+            <>
+              <h2>{resolution.title}</h2>
+              <p className="resolution">{resolution.text}</p>
+              <details className="report">
+                <summary>Report</summary>
+                <p style={{ whiteSpace: 'pre-wrap' }}>{issue.body}</p>
+              </details>
+            </>
+          ) : (
+            <p style={{ whiteSpace: 'pre-wrap' }}>{issue.body}</p>
+          )}
           <p className="hint">{productName(snap, issue.app_id)}{issue.workflow && issue.step ? ` · ${issue.workflow} / ${issue.step}` : ''}</p>
           <p>{issue.email || 'No email on this issue'} {issue.work_item_id ? `· work item ${issue.work_item_id}` : ''}</p>
           {issue.repo && issue.github_number ? (

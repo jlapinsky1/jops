@@ -12,6 +12,17 @@ export function stageLabel(stage: string) {
   return STAGE_LABEL[stage] || stage
 }
 
+export function resolutionView(raw: string | null | undefined): { title: string; text: string } | null {
+  const value = (raw || '').trim()
+  if (!value) return null
+  const [kind, ...rest] = value.split('\n')
+  const text = rest.join('\n').trim()
+  if (kind === 'human' && text) return { title: 'What you need to do', text }
+  if (kind === 'changed' && text) return { title: 'What changed', text }
+  if (kind === 'closed' && text) return { title: 'What happened', text }
+  return { title: 'What happened', text: value }
+}
+
 export function productName(snap: Snapshot, id: string) {
   return snap.products.find(product => product.id === id)?.name || id
 }
@@ -35,7 +46,7 @@ export function activity(snap: Snapshot, scope: string): Activity[] {
     events.push({
       key: `issue-${issue.id}`,
       title: issue.stage === 'closed' ? 'Issue resolved' : 'Issue opened',
-      detail: issue.title,
+      detail: resolutionView(issue.resolution)?.text.split('\n')[0] || issue.title,
       product: productName(snap, issue.app_id),
       tone: issue.stage === 'closed' ? 'green' : 'amber',
     })

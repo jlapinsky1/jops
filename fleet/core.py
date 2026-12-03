@@ -180,8 +180,12 @@ class LiveGitHub:
         return {"number": data.get("number", number), "body": body}
 
     def merge_pull(self, repo: str, number: int) -> dict:
-        data = self._request("PUT", f"/repos/{repo}/pulls/{number}/merge", {"merge_method": "squash"})
-        return {"merged": bool(data.get("merged")), "sha": data.get("sha"), "number": number}
+        try:
+            data = self._request("PUT", f"/repos/{repo}/pulls/{number}/merge", {"merge_method": "squash"})
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode(errors="replace")[:500]
+            return {"merged": False, "sha": None, "number": number, "error": f"HTTP {exc.code}: {detail}"}
+        return {"merged": bool(data.get("merged")), "sha": data.get("sha"), "number": number, "error": ""}
 
     def list_issues(self, repo: str, state: str = "open") -> list:
         if state not in {"open", "closed", "all"}:
@@ -937,13 +941,42 @@ class Fleet:
                 self.comment_issue(issue_id, "The branch was not opened as a pull request, so nothing was deployed.")
                 return {"issue_id": issue_id, "deployed": False, "qa": qa, "pull": pull}
             repo = app.get("github_repo") or _repo_from_remote(app.get("git_remote", ""))
-            try:
-                merged = self._github_for_app(app).merge_pull(repo, int(number))
-            except Exception as exc:
-                self.comment_issue(issue_id, f"The pull request did not merge, so nothing was deployed.\n\n{exc}")
-                return {"issue_id": issue_id, "deployed": False, "qa": qa, "pull": pull}
+            merged = {"merged": False, "error": "The pull request was not merged."}
+            for merge_try in range(2):
+                try:
+                    merged = self._github_for_app(app).merge_pull(repo, int(number))
+                except Exception as exc:
+                    merged = {"merged": False, "error": str(exc)}
+                if merged.get("merged") or merge_try == 1 or not workspace:
+                    break
+                self.comment_issue(issue_id, "The pull request conflicts with the default branch. Updating the branch and trying again.")
+                brought = bring_base_into_branch(workspace, branch, base, platform_secret(self, "github_token"))
+                if brought.get("conflicts"):
+                    resolved = self._resolve_conflicts(agent, issue, workspace, brought)
+                    if not resolved["ok"]:
+                        note = "The pull request did not merge. The branch still conflicts with the default branch.\n\n" + resolved["output"][-1500:]
+                        self._note_coder_stopped(app["id"], issue_id, note)
+                        self.comment_issue(issue_id, note)
+                        return {"issue_id": issue_id, "deployed": False, "qa": qa, "pull": pull}
+                elif not brought["ok"]:
+                    note = "The pull request did not merge, and the branch could not take the default branch.\n\n" + brought["output"][-1500:]
+                    self._note_coder_stopped(app["id"], issue_id, note)
+                    self.comment_issue(issue_id, note)
+                    return {"issue_id": issue_id, "deployed": False, "qa": qa, "pull": pull}
+                pushed = _git(Path(workspace), ["push", "origin", branch], platform_secret(self, "github_token"))
+                if not pushed["ok"]:
+                    note = "The updated branch did not push, so nothing was merged.\n\n" + pushed["output"][-500:]
+                    self._note_coder_stopped(app["id"], issue_id, note)
+                    self.comment_issue(issue_id, note)
+                    return {"issue_id": issue_id, "deployed": False, "qa": qa, "pull": pull}
+                qa = self.run_qa(app["id"], issue_id)
+                if not qa["passed"]:
+                    self.comment_issue(issue_id, "QA failed after updating the branch. Deploy was not run.\n\n" + (qa.get("output") or "")[-2000:])
+                    return {"issue_id": issue_id, "deployed": False, "qa": qa, "pull": pull}
             if not merged.get("merged"):
-                self.comment_issue(issue_id, "The pull request did not merge, so nothing was deployed.")
+                note = "The pull request did not merge, so nothing was deployed.\n\n" + str(merged.get("error") or "")[:1500]
+                self._note_coder_stopped(app["id"], issue_id, note)
+                self.comment_issue(issue_id, note)
                 return {"issue_id": issue_id, "deployed": False, "qa": qa, "pull": pull}
             commit_id = merged.get("sha")
         deployed = self.deploy(app["id"], issue_id, commit_id)
@@ -957,12 +990,34 @@ class Fleet:
         self.set_stage(issue_id, "closed")
         return {"issue_id": issue_id, "deployed": True, "qa": qa, "pull": pull}
 
+    def _resolve_conflicts(self, agent: dict, issue: dict, workspace: str, brought: dict) -> dict:
+        """Ask the coder to clear merge markers. Leave the checkout usable either way."""
+        if not (self.get_secret("ANTHROPIC_API_KEY") or self.get_secret("anthropic_api_key")):
+            _git(Path(workspace), ["merge", "--abort"])
+            return {"ok": False, "output": brought.get("conflicts") or "conflict"}
+        brief = conflict_brief(workspace, brought.get("conflicts") or "")
+        try:
+            self.run_agent(agent["id"], _coder_retry_prompt(
+                issue,
+                "The branch conflicts with the default branch. Resolve every conflict marker in these files. "
+                "Keep both fixes when each one is still needed. Commit the resolution on this branch.\n\n" + brief,
+            ))
+        except Exception as exc:
+            _git(Path(workspace), ["merge", "--abort"])
+            return {"ok": False, "output": str(exc)}
+        if conflicted_files(workspace):
+            _git(Path(workspace), ["merge", "--abort"])
+            return {"ok": False, "output": brought.get("conflicts") or "conflict markers remain"}
+        return {"ok": True, "output": ""}
+
 
 def resume_pytest_blocked(fleet: Fleet) -> list[dict]:
     """Run the coder again for issues that stopped because pytest was not installed."""
     pending = []
     with fleet._conn() as conn:
-        rows = conn.execute("SELECT id FROM issues WHERE stage='in_progress' ORDER BY id").fetchall()
+        rows = conn.execute(
+            "SELECT id FROM issues WHERE stage IN ('in_progress', 'pull_request') ORDER BY id"
+        ).fetchall()
         for row in rows:
             qa = conn.execute(
                 "SELECT passed, output FROM qa_runs WHERE issue_id=? ORDER BY id DESC LIMIT 1",
@@ -1188,7 +1243,7 @@ def seed_jarvis(fleet: Fleet, catalog_path: Path, skills_dir: Path) -> None:
         "display_name": "Jarvis Reviewer",
         "description": "Spot-check the engineering channel and decide whether Jarvis did its job.",
         "department": "General",
-        "model": "claude-sonnet-5-5",
+        "model": "claude-haiku-5-5",
         "temperature": 0.2,
         "max_tokens": 2048,
         "instructions": "You spot-check Jarvis. Reply with the JSON verdict and nothing else. Do not open an issue, edit code, or deploy. JOPS opens the issue and starts the coder. Slack is read-only: never post, react, or join.",
@@ -1292,6 +1347,44 @@ def branch_commit_count(workspace: str, branch: str, base: str) -> dict:
     except ValueError:
         count = 0
     return {"ok": True, "count": count, "output": counted["output"]}
+
+
+def conflicted_files(workspace: str) -> str:
+    listed = _git(Path(workspace), ["diff", "--name-only", "--diff-filter=U"])
+    return (listed.get("output") or "").strip()
+
+
+def conflict_brief(workspace: str, names: str) -> str:
+    parts = []
+    root = Path(workspace)
+    for name in names.splitlines():
+        path = root / name.strip()
+        if not name.strip() or not path.is_file():
+            continue
+        text = path.read_text(errors="replace")
+        parts.append(f"--- {name.strip()}\n{text[:4000]}")
+    return "\n".join(parts)[:8000]
+
+
+def bring_base_into_branch(workspace: str, branch: str, base: str, token: str | None) -> dict:
+    """Merge origin/<base> into the fix branch. A conflict stays in the worktree for the coder."""
+    cwd = Path(workspace)
+    fetched = _git(cwd, ["fetch", "origin", base], token)
+    if not fetched["ok"]:
+        return {"ok": False, "conflicts": "", "output": fetched["output"]}
+    checked = _git(cwd, ["checkout", branch])
+    if not checked["ok"]:
+        return {"ok": False, "conflicts": "", "output": checked["output"]}
+    merged = _git(cwd, [
+        "-c", "user.email=jops@localhost", "-c", "user.name=jops",
+        "merge", "--no-edit", f"origin/{base}",
+    ])
+    if merged["ok"]:
+        return {"ok": True, "conflicts": "", "output": merged["output"]}
+    names = conflicted_files(workspace)
+    if not names:
+        _git(cwd, ["merge", "--abort"])
+    return {"ok": False, "conflicts": names, "output": merged["output"]}
 
 
 def cut_issue_branch(workspace: str, branch: str, base: str, token: str | None) -> dict:

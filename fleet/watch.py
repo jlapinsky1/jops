@@ -18,6 +18,16 @@ import urllib.request
 
 _lock = threading.Lock()
 _started = False
+# Twice a day. A faster setting is ignored.
+WATCH_FLOOR_SECONDS = 12 * 60 * 60
+
+
+def watch_seconds() -> int:
+    try:
+        requested = int(os.environ.get("JOPS_SLACK_WATCH_SECONDS") or WATCH_FLOOR_SECONDS)
+    except ValueError:
+        requested = WATCH_FLOOR_SECONDS
+    return max(requested, WATCH_FLOOR_SECONDS)
 
 
 def start_slack_watch(fleet) -> None:
@@ -25,7 +35,7 @@ def start_slack_watch(fleet) -> None:
     if _started:
         return
     _started = True
-    interval = int(os.environ.get("JOPS_SLACK_WATCH_SECONDS") or "3600")
+    interval = watch_seconds()
 
     def loop() -> None:
         while True:
@@ -33,7 +43,7 @@ def start_slack_watch(fleet) -> None:
                 watch_once(fleet)
             except Exception as exc:
                 print(f"[jops] slack watch failed: {exc}")
-            time.sleep(max(interval, 3600))
+            time.sleep(interval)
 
     threading.Thread(target=loop, name="jops-slack-watch", daemon=True).start()
 

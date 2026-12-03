@@ -717,6 +717,8 @@ class FleetTest(unittest.TestCase):
         app = self.fleet.get_app("jarvis")
         self.assertEqual(app["coder_agent"], "jarvis-coder")
         self.assertEqual(self.fleet.get_agent("jarvis-reviewer")["tools"], ["logs", "slack"])
+        self.assertEqual(self.fleet.get_agent("jarvis-reviewer")["model"], "claude-haiku-5-5")
+        self.assertEqual(self.fleet.get_agent("jarvis-coder")["model"], "claude-sonnet-5-5")
         self.assertIn("PYTHONPATH=jarvis-backend", app["suite_command"])
         self.assertIn("python3 -m pytest", app["suite_command"])
         self.fleet.put_secret("RENDER_SERVICE", "srv_rivet")
@@ -872,6 +874,54 @@ class FleetTest(unittest.TestCase):
         self.assertEqual(self.fleet.get_issue(once["id"])["stage"], "closed")
         self.assertEqual(self.fleet.get_issue(twice["id"])["stage"], "in_progress")
 
+    def test_a_dirty_branch_keeps_the_conflict_for_the_coder(self):
+        from fleet.core import bring_base_into_branch, conflicted_files
+        origin = Path(self.tmp.name) / "origin.git"
+        work = Path(self.tmp.name) / "work"
+        subprocess.run(["git", "init", "--bare", str(origin)], check=True, capture_output=True)
+        subprocess.run(["git", "init", "-b", "master", str(work)], check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=work, check=True)
+        subprocess.run(["git", "config", "user.name", "t"], cwd=work, check=True)
+        note = work / "note.txt"
+        note.write_text("base\n")
+        subprocess.run(["git", "add", "note.txt"], cwd=work, check=True)
+        subprocess.run(["git", "commit", "-m", "base"], cwd=work, check=True, capture_output=True)
+        subprocess.run(["git", "remote", "add", "origin", str(origin)], cwd=work, check=True)
+        subprocess.run(["git", "push", "-u", "origin", "master"], cwd=work, check=True, capture_output=True)
+        subprocess.run(["git", "checkout", "-b", "jops/issue-121"], cwd=work, check=True, capture_output=True)
+        note.write_text("branch\n")
+        subprocess.run(["git", "add", "note.txt"], cwd=work, check=True)
+        subprocess.run(["git", "commit", "-m", "branch"], cwd=work, check=True, capture_output=True)
+        subprocess.run(["git", "push", "-u", "origin", "jops/issue-121"], cwd=work, check=True, capture_output=True)
+        subprocess.run(["git", "checkout", "master"], cwd=work, check=True, capture_output=True)
+        note.write_text("master\n")
+        subprocess.run(["git", "add", "note.txt"], cwd=work, check=True)
+        subprocess.run(["git", "commit", "-m", "master moves"], cwd=work, check=True, capture_output=True)
+        subprocess.run(["git", "push", "origin", "master"], cwd=work, check=True, capture_output=True)
+        brought = bring_base_into_branch(str(work), "jops/issue-121", "master", None)
+        self.assertFalse(brought["ok"])
+        self.assertIn("note.txt", brought["conflicts"])
+        self.assertIn("note.txt", conflicted_files(str(work)))
+        self.assertIn("<<<<<<<", (work / "note.txt").read_text())
+
+    def test_a_pull_request_that_did_not_deploy_is_resumed(self):
+        from fleet.core import resume_pytest_blocked
+        app = self.fleet.get_app("rivet")
+        app["coder_edits"] = False
+        app["checkout"] = None
+        app["suite_cwd"] = self.tmp.name
+        app["suite_command"] = "python3 -c 'import sys; sys.exit(0)'"
+        self.fleet.save_app(app)
+        issue = self.fleet.report_issue("rivet", "Needs a merge", "review")
+        self.fleet.set_stage(issue["id"], "pull_request")
+        with self.fleet._conn() as conn:
+            conn.execute(
+                "INSERT INTO qa_runs(app_id, issue_id, passed, output) VALUES(?,?,?,?)",
+                ("rivet", issue["id"], 1, "ok"),
+            )
+        resume_pytest_blocked(self.fleet)
+        self.assertEqual(self.fleet.get_issue(issue["id"])["stage"], "closed")
+
     def test_a_branch_with_no_commit_is_not_opened_and_a_refused_pull_is_reported(self):
         import io
         import urllib.error
@@ -903,6 +953,15 @@ class FleetTest(unittest.TestCase):
         self.assertFalse(refused["ok"])
         self.assertIn("422", refused["output"])
         self.assertIn("head invalid", refused["output"])
+
+    def test_the_spot_check_cannot_run_more_than_twice_a_day(self):
+        from fleet.watch import watch_seconds
+        self.assertEqual(watch_seconds(), 12 * 60 * 60)
+        os.environ["JOPS_SLACK_WATCH_SECONDS"] = "60"
+        try:
+            self.assertEqual(watch_seconds(), 12 * 60 * 60)
+        finally:
+            os.environ.pop("JOPS_SLACK_WATCH_SECONDS", None)
 
     def test_slack_watch_uses_the_reviewer_and_does_not_rejudge(self):
         from fleet.core import seed_jarvis

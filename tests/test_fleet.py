@@ -739,6 +739,16 @@ class FleetTest(unittest.TestCase):
         })
         self.assertTrue(opened["opened"])
         self.assertIn("job_failed", opened["issue"]["title"])
+        preflight = self.fleet.ingest_log({
+            "app_id": "jarvis",
+            "workflow": "operations",
+            "step": "preflight_failed",
+            "outcome": "failed",
+            "error": "Pre-Flight Check: Google OAuth: refresh failed",
+        })
+        self.assertTrue(preflight["opened"])
+        self.assertIn("preflight_failed", preflight["issue"]["title"])
+        self.assertIn("renewed", preflight["issue"]["body"])
         refused = self.fleet.execute_tool("slack", {}, self.fleet.get_agent("jarvis-reviewer"))
         self.assertFalse(refused["ok"])
         self.assertIn("SLACK_BOT_TOKEN", refused["output"])
@@ -880,6 +890,36 @@ class FleetTest(unittest.TestCase):
         self.assertTrue(any("Already covered on master." in body for body in comments))
         closed = [row for row in self.fleet._github_override.issues if row["number"] == issue["github_number"]]
         self.assertEqual(closed[0]["state"], "closed")
+
+    def test_a_preflight_failure_stays_open_when_there_is_no_code_change(self):
+        origin = Path(self.tmp.name) / "origin.git"
+        work = Path(self.tmp.name) / "work"
+        subprocess.run(["git", "init", "--bare", str(origin)], check=True, capture_output=True)
+        subprocess.run(["git", "init", "-b", "master", str(work)], check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=work, check=True)
+        subprocess.run(["git", "config", "user.name", "t"], cwd=work, check=True)
+        (work / "a.txt").write_text("a")
+        subprocess.run(["git", "add", "a.txt"], cwd=work, check=True)
+        subprocess.run(["git", "commit", "-m", "init"], cwd=work, check=True, capture_output=True)
+        subprocess.run(["git", "remote", "add", "origin", str(origin)], cwd=work, check=True)
+        subprocess.run(["git", "push", "-u", "origin", "master"], cwd=work, check=True, capture_output=True)
+        app = self.fleet.get_app("rivet")
+        app["coder_edits"] = True
+        app["checkout"] = str(work)
+        app["suite_cwd"] = str(work)
+        app["suite_command"] = "python3 -c 'import sys; sys.exit(0)'"
+        app["default_branch"] = "master"
+        self.fleet.save_app(app)
+        self.fleet.put_secret("ANTHROPIC_API_KEY", "test-key")
+        self.fleet.run_agent = lambda agent_id, message, scripted_calls=None: {"message": "The refresh token has to be renewed."}
+        issue = self.fleet.report_issue("rivet", "Pre-flight failed", "Google OAuth", step="preflight_failed")
+        result = self.fleet.run_coder(issue["id"])
+        self.assertFalse(result["deployed"])
+        self.assertEqual(self.fleet.get_issue(issue["id"])["stage"], "in_progress")
+        comments = [row["body"] for row in self.fleet._github_override.comments]
+        self.assertTrue(any("still open" in body for body in comments))
+        remote = [row for row in self.fleet._github_override.issues if row["number"] == issue["github_number"]]
+        self.assertEqual(remote[0]["state"], "open")
 
     def test_uncommitted_edits_are_committed_before_qa_counts_them(self):
         from fleet.core import commit_worktree

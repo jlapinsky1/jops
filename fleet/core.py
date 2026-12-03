@@ -939,6 +939,17 @@ class Fleet:
                         prompt = _coder_retry_prompt(issue, "QA passed. You have not committed a change. Make the change and commit it on this branch.")
                         continue
                     said = (edited.get("message") or "").strip()
+                    if issue.get("step") == "preflight_failed":
+                        note = (
+                            "QA passed. The pre-flight failure is still open. "
+                            "No code change was committed. Renew the credential named in the check, "
+                            "or change the recovery code."
+                        )
+                        if said:
+                            note += "\n\n" + said[:1500]
+                        self._note_coder_stopped(app["id"], issue_id, note)
+                        self.comment_issue(issue_id, note)
+                        return {"issue_id": issue_id, "deployed": False, "qa": qa}
                     note = (
                         "QA passed. The coder made no commit. "
                         "The current code already covers this issue, so it is closed."

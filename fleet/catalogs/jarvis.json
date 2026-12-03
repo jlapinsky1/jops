@@ -14,6 +14,7 @@
   "suite_cwd": ".",
   "steps": [
     {"workflow": "operations", "step": "job_failed", "owner": "tasks", "failure": "A scheduled job crashed. The traceback was posted for a person to notice. Fix the code and deploy."},
+    {"workflow": "operations", "step": "preflight_failed", "owner": "tasks", "failure": "The morning pre-flight check found a token, auth, or connectivity failure it could not repair. The failed checks are listed below. If the recovery code is wrong, fix it and deploy. Do not invent, print, or commit a credential. If a check says a credential must be renewed, that renewal is the remediation and there may be no code change."},
     {"workflow": "slack_review", "step": "thread_reply", "owner": "app", "failure": "A spot check of the engineering channel decided Jarvis did not do its job. The review says what happened. Change the prompt, a skill, or the code so the next reply does the job, then deploy."},
     {"workflow": "slack_dm", "step": "auth_blocked", "owner": "slack_dm", "failure": "Jarvis asked Jonathan to re-authenticate instead of finishing the draft or the job."}
   ]

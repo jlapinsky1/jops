@@ -512,10 +512,22 @@ class Fleet:
         self._email_stage(issue, "opened")
         return issue
 
+    def set_problem(self, issue_id: int, text: str) -> None:
+        with self._conn() as conn:
+            conn.execute("UPDATE issues SET problem=? WHERE id=?", ((text or "").strip(), issue_id))
+
     def set_resolution(self, issue_id: int, kind: str, text: str) -> None:
         body = f"{kind}\n{(text or '').strip()}".strip()
         with self._conn() as conn:
             conn.execute("UPDATE issues SET resolution=? WHERE id=?", (body, issue_id))
+
+    def _remember_problem(self, issue_id: int) -> None:
+        issue = self.get_issue(issue_id)
+        if (issue.get("problem") or "").strip():
+            return
+        text = explain_problem(self, issue.get("body") or "")
+        if text:
+            self.set_problem(issue_id, text)
 
     def get_issue(self, issue_id: int) -> dict:
         with self._conn() as conn:
@@ -935,6 +947,8 @@ class Fleet:
         issue = self.get_issue(issue_id)
         app = self.get_app(issue["app_id"])
         agent = self.get_agent(app["coder_agent"])
+        self._remember_problem(issue_id)
+        issue = self.get_issue(issue_id)
         self.set_stage(issue_id, "in_progress")
         self.comment_issue(issue_id, "Started on this issue.")
         workspace = app.get("checkout")
@@ -1243,6 +1257,8 @@ def _ensure_issue_columns(conn) -> None:
     existing = {row[1] for row in conn.execute("PRAGMA table_info(issues)")}
     if "resolution" not in existing:
         conn.execute("ALTER TABLE issues ADD COLUMN resolution TEXT")
+    if "problem" not in existing:
+        conn.execute("ALTER TABLE issues ADD COLUMN problem TEXT")
 
 
 def _ensure_session_columns(conn) -> None:
@@ -1466,35 +1482,75 @@ def change_material(workspace: str, branch: str, base: str) -> str:
     return "\n".join(lines).strip()
 
 
+def explain_problem(fleet: Fleet, body: str) -> str:
+    """Plain sentences for what failed. The stored report stays available behind them."""
+    source = (body or "").strip()
+    if not source:
+        return ""
+    explained = _model_sentences(
+        fleet,
+        "Explain what went wrong for the person who owns the product. "
+        "Write two or three plain sentences. Name the job or check and what failed. "
+        "Do not quote JSON. Do not describe a code change.",
+        source,
+    )
+    return explained or _plain_problem(source)
+
+
+def _plain_problem(body: str) -> str:
+    error = _report_error(body)
+    if error:
+        return error
+    prose = body.split("{", 1)[0].strip()
+    return prose[:600]
+
+
+def _report_error(body: str) -> str:
+    start = body.find("{")
+    if start < 0:
+        return ""
+    try:
+        payload = json.loads(body[start:])
+    except json.JSONDecodeError:
+        return ""
+    if not isinstance(payload, dict):
+        return ""
+    return str(payload.get("error") or "").strip()[:600]
+
+
 def explain_change(fleet: Fleet, material: str) -> str:
     """Plain sentences for the incident card. A missing model key still names the commits and files."""
     text = (material or "").strip()
     if not text:
         return ""
+    explained = _model_sentences(
+        fleet,
+        "Explain a merged code change for the person who owns the product. "
+        "Write two or three plain sentences. Say what behavior changed and name the files. "
+        "If a person still has to set a credential or take a step outside the code, say that step first. "
+        "Do not quote the diff. Do not mention commit hashes.",
+        text,
+    )
+    return explained or _plain_change(text)
+
+
+def _model_sentences(fleet: Fleet, system: str, material: str) -> str:
     key = fleet.get_secret("ANTHROPIC_API_KEY") or fleet.get_secret("anthropic_api_key")
     if not key:
-        return _plain_change(text)
+        return ""
     try:
         data = fleet._anthropic(
-            "Explain a merged code change for the person who owns the product. "
-            "Write two or three plain sentences. Say what behavior changed and name the files. "
-            "If a person still has to set a credential or take a step outside the code, say that step first. "
-            "Do not quote the diff. Do not mention commit hashes.",
-            [],
-            [{"role": "user", "content": text[:8000]}],
-            key,
-            model="claude-haiku-5-5",
-            max_tokens=400,
+            system, [], [{"role": "user", "content": material[:8000]}], key,
+            model="claude-haiku-5-5", max_tokens=400,
         )
     except Exception:
-        return _plain_change(text)
+        return ""
     parts = [
         block.get("text") or ""
         for block in (data.get("content") or [])
         if isinstance(block, dict) and block.get("type") == "text"
     ]
-    explained = "\n".join(part for part in parts if part).strip()
-    return explained or _plain_change(text)
+    return "\n".join(part for part in parts if part).strip()
 
 
 def _plain_change(material: str) -> str:
@@ -1551,6 +1607,25 @@ def fill_resolutions(fleet: Fleet) -> int:
         if human:
             fleet.set_resolution(issue["id"], "human", human)
             filled += 1
+    return filled + fill_problems(fleet)
+
+
+def fill_problems(fleet: Fleet) -> int:
+    """Summarize the raw report for issues that do not yet say what went wrong."""
+    with fleet._conn() as conn:
+        rows = conn.execute(
+            """SELECT id FROM issues
+               WHERE problem IS NULL OR problem = ''
+               ORDER BY id DESC LIMIT 15"""
+        ).fetchall()
+    filled = 0
+    for row in rows:
+        issue = fleet.get_issue(row["id"])
+        text = explain_problem(fleet, issue.get("body") or "")
+        if not text:
+            continue
+        fleet.set_problem(issue["id"], text)
+        filled += 1
     return filled
 
 

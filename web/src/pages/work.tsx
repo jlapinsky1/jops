@@ -578,6 +578,7 @@ export function IncidentsPage({ snap, scope }: { snap: Snapshot; scope: string }
   const runs = snap.qa_runs.filter(run => run.issue_id === issue?.id)
   const deploys = snap.deploys.filter(deploy => deploy.issue_id === issue?.id)
   const resolution = resolutionView(issue?.resolution)
+  const problem = (issue?.problem || '').trim()
   const product = scope === 'all' ? 'every product' : productName(snap, scope)
   return (
     <>
@@ -620,10 +621,20 @@ export function IncidentsPage({ snap, scope }: { snap: Snapshot; scope: string }
             <h2>{issue.title}</h2>
             <span className="pill purple">{stageLabel(issue.stage)}</span>
           </div>
-          {resolution ? (
+          {problem || resolution ? (
             <>
-              <h2>{resolution.title}</h2>
-              <p className="resolution">{resolution.text}</p>
+              {problem ? (
+                <>
+                  <h2>What went wrong</h2>
+                  <p className="resolution">{problem}</p>
+                </>
+              ) : null}
+              {resolution ? (
+                <>
+                  <h2>{resolution.title}</h2>
+                  <p className="resolution">{resolution.text}</p>
+                </>
+              ) : null}
               <details className="report">
                 <summary>Report</summary>
                 <p style={{ whiteSpace: 'pre-wrap' }}>{issue.body}</p>

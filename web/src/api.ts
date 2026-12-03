@@ -48,6 +48,7 @@ export type Issue = {
   step: string | null
   work_item_id: string | null
   resolution?: string | null
+  problem?: string | null
 }
 
 export type Email = { id: number; issue_id: number; to_addr: string | null; stage: string; body: string }

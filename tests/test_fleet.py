@@ -926,6 +926,20 @@ class FleetTest(unittest.TestCase):
         self.assertIn("JIRA_SERVER_URL", resolution)
         self.assertIn("tasks.py", resolution)
 
+    def test_a_raw_report_keeps_a_plain_account_of_what_broke(self):
+        from fleet.core import fill_problems
+        body = (
+            "The morning pre-flight check found a failure it could not repair.\n\n"
+            '{"error": "Pre-Flight Check: Jira: Missing JIRA_URL, JIRA_EMAIL, or JIRA_API_TOKEN"}'
+        )
+        issue = self.fleet.report_issue("rivet", "operations: preflight_failed failed", body)
+        self.assertEqual(fill_problems(self.fleet), 1)
+        self.assertEqual(
+            self.fleet.get_issue(issue["id"])["problem"],
+            "Pre-Flight Check: Jira: Missing JIRA_URL, JIRA_EMAIL, or JIRA_API_TOKEN",
+        )
+        self.assertEqual(fill_problems(self.fleet), 0)
+
     def test_a_generic_commit_message_still_names_the_file(self):
         from fleet.core import _plain_change
         text = _plain_change(

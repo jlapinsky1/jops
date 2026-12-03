@@ -1,4 +1,4 @@
-import { NavLink, useNavigate } from 'react-router-dom'
+import { NavLink, useLocation, useNavigate } from 'react-router-dom'
 import { useMemo, useState } from 'react'
 import type { Snapshot } from './api'
 import { productName } from './model'
@@ -30,12 +30,14 @@ export function Shell({
   children: React.ReactNode
 }) {
   const navigate = useNavigate()
+  const location = useLocation()
   const [query, setQuery] = useState('')
   const open = snap.counts.open_issues
   const results = useMemo(() => search(snap, query), [snap, query])
 
   function chooseProduct(id: string) {
     setScope(id)
+    if (location.pathname === '/incidents') return
     navigate(id === 'all' ? '/' : `/products/${id}`)
   }
 

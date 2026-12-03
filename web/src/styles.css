@@ -271,6 +271,23 @@ tr.clickable:hover td { background: rgba(139, 92, 246, 0.06); }
 .alarm-bar.ok { border-color: rgba(52, 211, 153, 0.45); background: rgba(52, 211, 153, 0.06); }
 .alarm-bar-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; font-size: 13px; }
 .alarm-bar-head span { color: var(--faint); font-size: 12px; }
+.board {
+  display: grid; grid-auto-flow: column; grid-auto-columns: minmax(210px, 1fr);
+  gap: 10px; overflow-x: auto; align-items: start; padding-bottom: 6px;
+}
+.board-col {
+  background: rgba(14, 15, 24, 0.72); border: 1px solid var(--line); border-radius: 16px;
+  padding: 10px; min-height: 220px; max-height: calc(100vh - 230px); overflow: auto;
+}
+.board-col header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; font-size: 13px; }
+.board-col header span { color: var(--faint); font-size: 12px; }
+.ticket {
+  display: block; width: 100%; text-align: left; margin-bottom: 8px; padding: 10px;
+  border-radius: 12px; border: 1px solid var(--line); background: rgba(24, 25, 38, 0.92); cursor: pointer;
+}
+.ticket strong { display: block; font-size: 13px; }
+.ticket span { display: block; margin-top: 4px; color: var(--faint); font-size: 12px; }
+.ticket.active { border-color: rgba(139, 92, 246, 0.8); background: rgba(139, 92, 246, 0.12); }
 .alarm-actions { display: flex; align-items: center; gap: 10px; }
 .alarm-actions .ghost { padding: 4px 10px; font-size: 12px; }
 .alarm-row { display: flex; align-items: baseline; gap: 10px; min-width: 0; font-size: 13px; }

@@ -571,52 +571,71 @@ function deliveryLabel(status: string) {
 
 export function IncidentsPage({ snap, scope }: { snap: Snapshot; scope: string }) {
   const issues = inScope(snap.issues, scope)
-  const [id, setId] = useState<number | null>(issues[0]?.id ?? null)
-  const issue = issues.find(item => item.id === id)
+  const stages = snap.stages.length ? snap.stages : ['opened', 'in_progress', 'pull_request', 'deployed', 'closed']
+  const [id, setId] = useState<number | null>(null)
+  const issue = issues.find(item => item.id === id) || null
   const emails = snap.emails.filter(email => email.issue_id === issue?.id)
   const runs = snap.qa_runs.filter(run => run.issue_id === issue?.id)
   const deploys = snap.deploys.filter(deploy => deploy.issue_id === issue?.id)
+  const product = scope === 'all' ? 'every product' : productName(snap, scope)
   return (
     <>
-      <div className="page-head"><div><div className="kicker">Incidents</div><h1>Issues</h1><p className="lede">The lifecycle JOPS stores is opened, in progress, pull request, deployed, and closed.</p></div></div>
-      <div className="grid cols-2">
-        <article className="card">
-          {issues.length === 0 && <p className="empty">No issues yet.</p>}
-          <table>
-            <thead><tr><th>Issue</th><th>Product</th><th>Stage</th><th>Customer</th></tr></thead>
-            <tbody>
-              {issues.map(item => (
-                <tr key={item.id} className="clickable" onClick={() => setId(item.id)}>
-                  <td>{item.title}</td>
-                  <td>{productName(snap, item.app_id)}</td>
-                  <td><span className={`pill ${item.stage === 'closed' ? '' : item.stage === 'opened' ? 'red' : 'purple'}`}>{stageLabel(item.stage)}</span></td>
-                  <td>{item.email || '—'}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </article>
-        <article className="card">
-          {!issue && <p className="empty">Select an issue.</p>}
-          {issue && (
-            <>
-              <div className="card-head"><h2>{issue.title}</h2><span className="pill purple">{stageLabel(issue.stage)}</span></div>
-              <p style={{ whiteSpace: 'pre-wrap' }}>{issue.body}</p>
-              <p className="hint">Customer</p>
-              <p>{issue.email || 'No email on this issue'} {issue.work_item_id ? `· work item ${issue.work_item_id}` : ''}</p>
-              <h2>Stage mail</h2>
-              {emails.length === 0 && <p className="empty">No stage email stored.</p>}
-              {emails.map(email => <div key={email.id} className="list-item"><b>{stageLabel(email.stage)}</b><span>{email.body}</span></div>)}
-              <h2>QA</h2>
-              {runs.length === 0 && <p className="empty">No QA run for this issue.</p>}
-              {runs.map(run => <pre key={run.id} className="hint">{run.passed ? 'Passed' : 'Failed'}{'\n'}{run.output}</pre>)}
-              <h2>Deploy</h2>
-              {deploys.length === 0 && <p className="empty">No deploy recorded.</p>}
-              {deploys.map(deploy => <p key={deploy.id}>{deploy.target} · {deploy.status}</p>)}
-            </>
-          )}
-        </article>
+      <div className="page-head">
+        <div>
+          <div className="kicker">Incidents</div>
+          <h1>Issues</h1>
+          <p className="lede">The issues JOPS has opened for {product}. The product menu keeps this board and limits the columns.</p>
+        </div>
       </div>
+      <div className="board">
+        {stages.map(stage => {
+          const column = issues.filter(item => item.stage === stage)
+          return (
+            <section key={stage} className="board-col">
+              <header>
+                <b>{stageLabel(stage)}</b>
+                <span>{column.length}</span>
+              </header>
+              {column.length === 0 && <p className="empty">None</p>}
+              {column.map(item => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`ticket ${item.id === id ? 'active' : ''}`}
+                  onClick={() => setId(item.id === id ? null : item.id)}
+                >
+                  <strong>{item.title}</strong>
+                  <span>{scope === 'all' ? productName(snap, item.app_id) : (item.workflow && item.step ? `${item.workflow} · ${item.step}` : 'Catalog step')}</span>
+                  {item.github_number ? <span>GitHub #{item.github_number}</span> : null}
+                </button>
+              ))}
+            </section>
+          )
+        })}
+      </div>
+      {issue && (
+        <article className="card" style={{ marginTop: 14 }}>
+          <div className="card-head">
+            <h2>{issue.title}</h2>
+            <span className="pill purple">{stageLabel(issue.stage)}</span>
+          </div>
+          <p style={{ whiteSpace: 'pre-wrap' }}>{issue.body}</p>
+          <p className="hint">{productName(snap, issue.app_id)}{issue.workflow && issue.step ? ` · ${issue.workflow} / ${issue.step}` : ''}</p>
+          <p>{issue.email || 'No email on this issue'} {issue.work_item_id ? `· work item ${issue.work_item_id}` : ''}</p>
+          {issue.repo && issue.github_number ? (
+            <p><a href={`https://github.com/${issue.repo}/issues/${issue.github_number}`}>GitHub #{issue.github_number}</a></p>
+          ) : null}
+          <h2>Stage mail</h2>
+          {emails.length === 0 && <p className="empty">No stage email stored.</p>}
+          {emails.map(email => <div key={email.id} className="list-item"><b>{stageLabel(email.stage)}</b><span>{email.body}</span></div>)}
+          <h2>QA</h2>
+          {runs.length === 0 && <p className="empty">No QA run for this issue.</p>}
+          {runs.map(run => <pre key={run.id} className="hint">{run.passed ? 'Passed' : 'Failed'}{'\n'}{run.output}</pre>)}
+          <h2>Deploy</h2>
+          {deploys.length === 0 && <p className="empty">No deploy recorded.</p>}
+          {deploys.map(deploy => <p key={deploy.id}>{deploy.target} · {deploy.status}</p>)}
+        </article>
+      )}
     </>
   )
 }

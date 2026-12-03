@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { DisplayMessage, Snapshot } from '../api'
-import { createChatSession, createWebhook, deleteVariable, deleteWebhook, rotateWebhook, runSkill, saveAgent, saveSkill, saveVariable, saveWebhook, sendChatMessage, setChatAgent } from '../api'
+import { createChatSession, createWebhook, deleteChatSession, deleteVariable, deleteWebhook, rotateWebhook, runSkill, saveAgent, saveSkill, saveVariable, saveWebhook, sendChatMessage, setChatAgent } from '../api'
 import { inScope, productName, stageLabel, unavailable } from '../model'
 
 type CredentialDraft = { id: number; name: string; value: string }
@@ -709,6 +709,17 @@ export function SessionsPage({ snap, scope, reload }: { snap: Snapshot; scope: s
       setError(err instanceof Error ? err.message : 'Agent was not changed.')
     }
   }
+  async function remove(id: number) {
+    setError('')
+    try {
+      await deleteChatSession(id)
+      const rest = sessions.filter(item => item.id !== id)
+      setSessionId(rest[0]?.id ?? null)
+      reload()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Session was not deleted.')
+    }
+  }
   async function send() {
     if (!session || !text.trim() || pending) return
     setPending(true)
@@ -735,11 +746,15 @@ export function SessionsPage({ snap, scope, reload }: { snap: Snapshot; scope: s
           {sessions.map(item => {
             const name = agents.find(entry => entry.id === item.agent_id)?.name || item.agent_id
             const fresh = item.title === 'New session'
+            const title = fresh ? name : item.title
             return (
-              <button key={item.id} className={`list-item ${item.id === session?.id ? 'active' : ''}`} onClick={() => setSessionId(item.id)}>
-                <b>{fresh ? name : item.title}</b>
-                <span>{fresh ? 'No messages yet' : name}</span>
-              </button>
+              <div key={item.id} className={`list-item session-row ${item.id === session?.id ? 'active' : ''}`}>
+                <button type="button" className="session-open" onClick={() => setSessionId(item.id)}>
+                  <b>{title}</b>
+                  <span>{fresh ? 'No messages yet' : name}</span>
+                </button>
+                <button type="button" className="ghost session-delete" onClick={() => remove(item.id)} aria-label={`Delete ${title}`}>Delete</button>
+              </div>
             )
           })}
         </div>

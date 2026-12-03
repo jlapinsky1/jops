@@ -256,6 +256,9 @@ tr.clickable:hover td { background: rgba(139, 92, 246, 0.06); }
   border-radius: 14px; padding: 10px; margin-bottom: 6px;
 }
 .list-item.active, .skill-item.active { border-color: var(--line-purple); background: rgba(139, 92, 246, 0.1); }
+.session-row { display: flex; align-items: center; gap: 8px; }
+.session-open { flex: 1; min-width: 0; background: transparent; border: 0; color: inherit; text-align: left; padding: 0; cursor: pointer; }
+.session-delete { flex: none; padding: 6px 8px; font-size: 12px; }
 .list-item b, .skill-item b { display: block; }
 .list-item span, .skill-item span { color: var(--faint); font-size: 12px; }
 .editor {

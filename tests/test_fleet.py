@@ -360,6 +360,12 @@ class FleetTest(unittest.TestCase):
         self.assertEqual(snapshot(self.fleet)["sessions"][0]["title"], "Run the regression suite for Rivet")
         moved = set_session_agent(self.fleet, created["id"], "rivet-qa")
         self.assertEqual(moved["agent_id"], "rivet-qa")
+        from fleet.console import delete_chat_session
+        delete_chat_session(self.fleet, created["id"])
+        self.assertEqual(snapshot(self.fleet)["sessions"], [])
+        self.assertFalse(any(row["scope"] == f"chat:{created['id']}" for row in snapshot(self.fleet)["messages"]))
+        with self.assertRaises(ValueError):
+            delete_chat_session(self.fleet, created["id"])
 
     def test_webhook_starts_a_session_for_the_chosen_agent(self):
         self.fleet.put_secret("STRIPE_SECRET_KEY", "sk_test_should_not_leak")

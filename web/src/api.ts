@@ -142,6 +142,11 @@ export async function createChatSession(agentId: string): Promise<ChatSession> {
   return response.json()
 }
 
+export async function deleteChatSession(sessionId: number): Promise<void> {
+  const response = await fetch(`/api/console/sessions/${sessionId}`, { method: 'DELETE' })
+  if (!response.ok) throw new Error(await errorText(response, 'Session was not deleted.'))
+}
+
 export async function setChatAgent(sessionId: number, agentId: string): Promise<void> {
   const response = await fetch(`/api/console/sessions/${sessionId}/agent`, {
     method: 'POST',

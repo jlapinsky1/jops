@@ -10,7 +10,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 
 from fleet.console import (
-    create_agent, create_chat_session, create_skill,
+    create_agent, create_chat_session, create_skill, delete_chat_session,
     post_session_message, save_skill, set_session_agent, snapshot,
 )
 from fleet.skill_runner import run_skill_script
@@ -273,6 +273,16 @@ def create_app(fleet: Fleet) -> FastAPI:
             return set_session_agent(fleet, session_id, body.get("agent_id") or "")
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
+
+    @app.delete("/api/console/sessions/{session_id}")
+    async def console_session_delete(session_id: int, request: Request):
+        if not console_allowed(request):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        try:
+            delete_chat_session(fleet, session_id)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        return {"ok": True}
 
     @app.post("/api/console/sessions/{session_id}/messages")
     async def console_session_message(session_id: int, request: Request):

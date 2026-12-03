@@ -298,6 +298,15 @@ def create_chat_session(fleet: Fleet, agent_id: str) -> dict:
     return dict(row)
 
 
+def delete_chat_session(fleet: Fleet, session_id: int) -> None:
+    with fleet._conn() as conn:
+        cur = conn.execute("DELETE FROM chat_sessions WHERE id=?", (session_id,))
+        if cur.rowcount == 0:
+            raise ValueError("That session does not exist.")
+        conn.execute("DELETE FROM console_messages WHERE scope=?", (f"chat:{session_id}",))
+        conn.execute("DELETE FROM session_artifacts WHERE session_id=?", (session_id,))
+
+
 def set_session_agent(fleet: Fleet, session_id: int, agent_id: str) -> dict:
     try:
         fleet.get_agent(agent_id)

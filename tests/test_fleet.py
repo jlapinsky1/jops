@@ -185,7 +185,7 @@ class FleetTest(unittest.TestCase):
             "tools": ["bash"],
         })
         self.assertEqual(created["skills"], ["watch-logs", "alert"])
-        self.assertEqual(created["model"], "claude-sonnet-4-5")
+        self.assertEqual(created["model"], "claude-sonnet-5-5")
         with self.assertRaises(ValueError):
             create_agent(self.fleet, {"id": "rivet-watch", "app_id": "rivet", "display_name": "Rivet Watch", "description": "Again.", "instructions": "Watch Rivet.", "skills": [], "tools": []})
         with self.assertRaises(ValueError):
@@ -194,6 +194,35 @@ class FleetTest(unittest.TestCase):
             create_agent(self.fleet, {"id": "rivet-other", "app_id": "missing", "display_name": "Other", "description": "Other.", "instructions": "Watch.", "skills": [], "tools": []})
         names = [agent["id"] for agent in snapshot(self.fleet)["agents"]]
         self.assertIn("rivet-watch", names)
+
+    def test_retired_sonnet_is_called_as_sonnet_5_5_without_temperature(self):
+        import urllib.request
+        captured = {}
+
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return b'{"content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn"}'
+
+        def fake_urlopen(req, timeout=0):
+            captured["body"] = json.loads(req.data.decode())
+            captured["timeout"] = timeout
+            return Response()
+
+        original = urllib.request.urlopen
+        urllib.request.urlopen = fake_urlopen
+        try:
+            self.fleet._anthropic("system", [], [{"role": "user", "content": "hi"}], "sk-test", model="claude-sonnet-4-5", max_tokens=128)
+        finally:
+            urllib.request.urlopen = original
+        self.assertEqual(captured["body"]["model"], "claude-sonnet-5-5")
+        self.assertNotIn("temperature", captured["body"])
+        self.assertEqual(captured["body"]["output_config"], {"effort": "medium"})
 
     def test_skill_script_receives_only_its_declared_secret(self):
         import os

@@ -90,7 +90,7 @@ function AgentForm({
   const [displayName, setDisplayName] = useState(agent?.display_name || '')
   const [description, setDescription] = useState(agent?.description || '')
   const [department, setDepartment] = useState(agent?.department || 'General')
-  const [model, setModel] = useState(agent?.model || 'claude-sonnet-4-5')
+  const [model, setModel] = useState(agent?.model || 'claude-sonnet-5-5')
   const [temperature, setTemperature] = useState(String(agent?.temperature ?? 0.7))
   const [appId, setAppId] = useState(agent?.app_id || productDefault)
   const [instructions, setInstructions] = useState(agent?.instructions || '')

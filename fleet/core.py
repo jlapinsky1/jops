@@ -697,9 +697,8 @@ class Fleet:
             try:
                 data = self._anthropic(
                     system, tools, messages_for_model(working), api_key,
-                    model=agent.get("model") or "claude-sonnet-4-5",
+                    model=agent.get("model") or "claude-sonnet-5-5",
                     max_tokens=int(agent.get("max_tokens") or 2048),
-                    temperature=float(agent.get("temperature", 0.7)),
                 )
             except Exception as exc:
                 note = f"The model call failed: {exc}"
@@ -714,13 +713,18 @@ class Fleet:
         working = close_open_tools(working, "Stopped after 8 tool rounds.")
         return {"messages": working, "message": "Stopped after 8 tool rounds.", "error": "Max iterations reached"}
 
-    def _anthropic(self, system: str, tools: list, messages: list, api_key: str, model: str = "claude-sonnet-4-5", max_tokens: int = 2048, temperature: float = 0.7) -> dict:
+    def _anthropic(self, system: str, tools: list, messages: list, api_key: str, model: str = "claude-sonnet-5-5", max_tokens: int = 2048) -> dict:
+        # Sonnet 4.5 retired on the Claude API on 2026-11-30. A request for it is a 404.
+        model = {
+            "claude-sonnet-4-5": "claude-sonnet-5-5",
+            "claude-sonnet-4-5-20250929": "claude-sonnet-5-5",
+        }.get(model, model)
         body = {
             "model": model,
             "max_tokens": max_tokens,
-            "temperature": temperature,
             "system": system,
             "messages": messages,
+            "output_config": {"effort": "medium"},
         }
         if tools:
             body["tools"] = tools
@@ -730,11 +734,11 @@ class Fleet:
             method="POST",
             headers={
                 "x-api-key": api_key,
-                "anthropic-version": "2023-06-01",
+                "anthropic-version": "2026-10-21",
                 "Content-Type": "application/json",
             },
         )
-        with urllib.request.urlopen(req, timeout=60) as resp:
+        with urllib.request.urlopen(req, timeout=120) as resp:
             return json.loads(resp.read().decode())
 
     def run_qa(self, app_id: str, issue_id: int | None = None) -> dict:
@@ -948,7 +952,7 @@ def seed_rivet(fleet: Fleet, catalog_path: Path, skills_dir: Path, checkout: str
         "display_name": "General",
         "description": "Ask a general question, create or revise an agent, or add a skill.",
         "department": "General",
-        "model": "claude-sonnet-4-5",
+        "model": "claude-sonnet-5-5",
         "temperature": 0.7,
         "max_tokens": 42000,
         "instructions": "You are a helpful assistant. You are given a task and you need to answer it.",
@@ -961,7 +965,7 @@ def seed_rivet(fleet: Fleet, catalog_path: Path, skills_dir: Path, checkout: str
         "display_name": "Rivet QA",
         "description": "Run the Rivet regression suite and read logs and the database when a step fails.",
         "department": "General",
-        "model": "claude-sonnet-4-5",
+        "model": "claude-sonnet-5-5",
         "temperature": 0.7,
         "max_tokens": 2048,
         "instructions": "Run the Rivet regression suite. Read logs and the database when a step fails. Do not deploy.",
@@ -974,7 +978,7 @@ def seed_rivet(fleet: Fleet, catalog_path: Path, skills_dir: Path, checkout: str
         "display_name": "Rivet Coder",
         "description": "Fix a GitHub issue on a branch, run QA, and deploy only after QA passes.",
         "department": "General",
-        "model": "claude-sonnet-4-5",
+        "model": "claude-sonnet-5-5",
         "temperature": 0.7,
         "max_tokens": 2048,
         "instructions": "Fix the GitHub issue on a branch. Read the logs and the database before editing. Run QA. Deploy only after QA passes. Never commit on the default branch.",
@@ -998,7 +1002,7 @@ def seed_jarvis(fleet: Fleet, catalog_path: Path, skills_dir: Path) -> None:
         "display_name": "Jarvis Reviewer",
         "description": "Spot-check the engineering channel and decide whether Jarvis did its job.",
         "department": "General",
-        "model": "claude-sonnet-4-5",
+        "model": "claude-sonnet-5-5",
         "temperature": 0.2,
         "max_tokens": 2048,
         "instructions": "You are spot-checking Jarvis in Slack the way the product owner would. Read the thread you are given and decide whether Jarvis did its job. Reply with the JSON object the watch asked for. Do not deploy.",
@@ -1011,7 +1015,7 @@ def seed_jarvis(fleet: Fleet, catalog_path: Path, skills_dir: Path) -> None:
         "display_name": "Jarvis Coder",
         "description": "When a review or a job failure says Jarvis missed, change the prompt, a skill, or the code, then deploy after QA.",
         "department": "General",
-        "model": "claude-sonnet-4-5",
+        "model": "claude-sonnet-5-5",
         "temperature": 0.3,
         "max_tokens": 8192,
         "instructions": "Read the review. Decide whether the prompt, a skill, or the code is what will make Jarvis do this job next time. Make that change on the branch. Do not special-case one ticket or one sentence. Deploy only after QA passes. Never commit on the default branch.",

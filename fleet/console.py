@@ -13,7 +13,7 @@ from fleet.tools import names as tool_names
 from fleet.vault import KEY_RE
 
 NAME_PATTERN = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
-DEFAULT_MODEL = "claude-sonnet-4-5"
+DEFAULT_MODEL = "claude-sonnet-5-5"
 DEFAULT_TEMPERATURE = 0.7
 DEFAULT_DEPARTMENT = "General"
 DEFAULT_MAX_TOKENS = 42000
@@ -426,7 +426,7 @@ def _agent(agent: dict, issues: list[dict]) -> dict:
         "display_name": agent.get("display_name") or agent.get("id"),
         "description": agent.get("description") or "",
         "department": agent.get("department") or "General",
-        "model": agent.get("model") or "claude-sonnet-4-5",
+        "model": agent.get("model") or "claude-sonnet-5-5",
         "temperature": agent.get("temperature", 0.7),
         "max_tokens": agent.get("max_tokens", 42000),
         "instructions": agent.get("instructions") or "",

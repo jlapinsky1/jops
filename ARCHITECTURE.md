@@ -22,7 +22,7 @@ One turn:
 4. `dispatch` runs the call. A `skill_{name}` call returns that `SKILL.md` and the file list. `skill_resource` lists a file, reads one path, or executes a script. Any other name is an engine tool.
 5. Store the reply. Vault values are replaced with `[redacted]` before they are saved.
 
-Each agent stores its model, temperature, and max tokens. The seeded agents use `claude-sonnet-4-5`. A new agent defaults to that model, temperature `0.7`, and `42000` max tokens. The call sends the stored values. A turn stops after eight tool rounds. The key is the Settings variable `ANTHROPIC_API_KEY` (the older name `anthropic_api_key` still works). With no key, the session stays open and the reply tells the operator to store one. Tests skip the model and pass scripted tool calls instead.
+Each agent stores its model, temperature, and max tokens. The seeded agents use `claude-sonnet-5-5`. A new agent defaults to that model, temperature `0.7`, and `42000` max tokens. The call sends the stored values. A turn stops after eight tool rounds. The key is the Settings variable `ANTHROPIC_API_KEY` (the older name `anthropic_api_key` still works). With no key, the session stays open and the reply tells the operator to store one. Tests skip the model and pass scripted tool calls instead.
 
 ## Agents
 

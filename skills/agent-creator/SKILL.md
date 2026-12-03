@@ -26,7 +26,7 @@ Read `references/prompt.md` before you write or change instructions.
 
 Optional, and omitted values use these defaults:
 
-- `model` is `claude-sonnet-4-5`.
+- `model` is `claude-sonnet-5-5`.
 - `temperature` is `0.7`.
 - `max_tokens` is `42000`.
 - `department` is `General`.

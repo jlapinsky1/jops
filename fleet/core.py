@@ -13,6 +13,7 @@ from contextlib import contextmanager
 import os
 import re
 import shlex
+import threading
 import time
 import sqlite3
 import subprocess
@@ -260,6 +261,7 @@ class Fleet:
         self.fernet = _fernet(bootstrap_key.strip())
         self._github_override = github
         self._memory_github = MemoryGitHub()
+        self._model_lock = threading.Lock()
         self._init_db()
 
     @contextmanager
@@ -845,9 +847,11 @@ class Fleet:
         }
         if tools:
             body["tools"] = tools
+        data = json.dumps(body).encode()
+        del body
         req = urllib.request.Request(
             "https://api.anthropic.com/v1/messages",
-            data=json.dumps(body).encode(),
+            data=data,
             method="POST",
             headers={
                 "x-api-key": api_key,
@@ -855,7 +859,7 @@ class Fleet:
                 "Content-Type": "application/json",
             },
         )
-        with urllib.request.urlopen(req, timeout=120) as resp:
+        with self._model_lock, urllib.request.urlopen(req, timeout=120) as resp:
             return json.loads(resp.read().decode())
 
     def run_qa(self, app_id: str, issue_id: int | None = None) -> dict:

@@ -122,10 +122,13 @@ def _watches(app: dict, source: str) -> bool:
     return app.get("deploy_target") == "render" or bool(app.get("render_service") or app.get("render_service_secret"))
 
 
-def _app_has_tool(app: dict, tool_name: str) -> bool:
-    """True if any agent in this app is granted the named tool."""
-    for grants in (app.get("agents") or {}).values():
-        if tool_name in (grants.get("tools") or []):
+def _any_agent_has_tool(fleet, tool_name: str) -> bool:
+    """True if any registered agent carries the named tool."""
+    with fleet._conn() as conn:
+        rows = conn.execute("SELECT record FROM agents").fetchall()
+    for row in rows:
+        agent = json.loads(row["record"])
+        if tool_name in (agent.get("tools") or []):
             return True
     return False
 
@@ -137,8 +140,6 @@ def _jobs(fleet) -> list[dict]:
     ]
     with fleet._conn() as conn:
         apps = [json.loads(row["record"]) for row in conn.execute("SELECT record FROM apps")]
-    needs_jira = False
-    needs_ts = False
     for app in apps:
         app_id = app.get("id") or app.get("app_id")
         label = app.get("name") or app_id
@@ -149,13 +150,9 @@ def _jobs(fleet) -> list[dict]:
         jobs.append({"name": f"github:{app_id}", "title": f"{label} GitHub", "probe": "github", "app": app, "fleet": fleet})
         if app.get("slack_channel"):
             jobs.append({"name": f"slack:{app_id}", "title": f"{label} Slack", "probe": "slack", "app": app, "fleet": fleet})
-        if _app_has_tool(app, "jira_get_issue") or _app_has_tool(app, "jira_board"):
-            needs_jira = True
-        if _app_has_tool(app, "ts_get_ticket") or _app_has_tool(app, "ts_get_actions"):
-            needs_ts = True
-    if needs_jira:
+    if _any_agent_has_tool(fleet, "jira_get_issue") or _any_agent_has_tool(fleet, "jira_board"):
         jobs.append({"name": "jira", "title": "Jira", "probe": "jira", "fleet": fleet})
-    if needs_ts:
+    if _any_agent_has_tool(fleet, "ts_get_ticket") or _any_agent_has_tool(fleet, "ts_get_actions"):
         jobs.append({"name": "teamsupport", "title": "TeamSupport", "probe": "teamsupport", "fleet": fleet})
     return jobs
 

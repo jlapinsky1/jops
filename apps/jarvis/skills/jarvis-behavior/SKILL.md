@@ -46,6 +46,11 @@ Comments synced to the support platform must be substantive. Count it as noise w
 
 ## Board hygiene
 
+There are two boards to check:
+
+- **Team 1**: `jira_board` with project=TSP, labels=QRTSelected,AiAuto
+- **Team 2**: `jira_board` with project=CHAT, labels=QRTSelected,MLCQRT
+
 The Jira board should flow. Count it as unhealthy when:
 
 - tickets sit in Blocked or Question for more than 5 days without a next step

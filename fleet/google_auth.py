@@ -24,7 +24,9 @@ from fleet.core import Fleet
 
 SESSION_COOKIE = "jops_session"
 STATE_COOKIE = "jops_oauth_state"
+TOTP_PENDING_COOKIE = "jops_totp_pending"
 SESSION_SECONDS = 7 * 24 * 60 * 60
+TOTP_PENDING_SECONDS = 300  # 5 minutes to enter TOTP code
 # The operator account. JOPS_GOOGLE_ALLOWED_EMAILS replaces this list when set.
 DEFAULT_ALLOWED = ("jonathanlapinsky1@gmail.com",)
 GOOGLE_AUTH = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -58,6 +60,92 @@ def google_configured() -> bool:
 def issue_session(fleet: Fleet, email: str) -> str:
     payload = json.dumps({"email": email.lower(), "exp": int(time.time()) + SESSION_SECONDS}).encode()
     return fleet.fernet.encrypt(payload).decode()
+
+
+def issue_totp_pending(fleet: Fleet, email: str) -> str:
+    """Short-lived token: Google passed, TOTP not yet verified."""
+    payload = json.dumps({"email": email.lower(), "pending": True, "exp": int(time.time()) + TOTP_PENDING_SECONDS}).encode()
+    return fleet.fernet.encrypt(payload).decode()
+
+
+def read_totp_pending(fleet: Fleet, token: str | None) -> str | None:
+    """Return the email if the TOTP-pending token is valid, else None."""
+    if not token:
+        return None
+    try:
+        data = json.loads(fleet.fernet.decrypt(token.encode(), ttl=TOTP_PENDING_SECONDS))
+    except Exception:
+        return None
+    if not data.get("pending"):
+        return None
+    email = str(data.get("email") or "").strip().lower()
+    if email not in allowed_emails():
+        return None
+    return email
+
+
+def totp_enabled(fleet: Fleet) -> bool:
+    """TOTP is enabled when the secret is enrolled."""
+    return bool(fleet.get_secret("JOPS_TOTP_SECRET"))
+
+
+def totp_page(error: str = "", enrolling: bool = False, qr_uri: str = "") -> str:
+    """HTML page for TOTP code entry or enrollment."""
+    notice = ""
+    if error == "invalid":
+        notice = '<p class="notice">That code was wrong. Try again.</p>'
+    elif error == "expired":
+        notice = '<p class="notice">Your sign-in expired. Start over.</p>'
+
+    qr_section = ""
+    if enrolling and qr_uri:
+        import urllib.parse
+        qr_img = f"https://api.qrserver.com/v1/create-qr-code/?size=200x200&data={urllib.parse.quote(qr_uri)}"
+        qr_section = f'''
+    <p>Scan this QR code with your authenticator app:</p>
+    <img src="{qr_img}" alt="TOTP QR" style="border-radius:8px; margin:12px 0;" />
+    <p style="font-size:12px;color:#666;">Or enter the secret manually in your app.</p>'''
+
+    title = "Set up two-factor authentication" if enrolling else "Two-factor authentication"
+
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>{title} · JOPS</title>
+  <style>
+    body {{ margin: 0; min-height: 100vh; display: grid; place-items: center;
+      background: #07080f; color: #f5f6fb; font-family: Inter, ui-sans-serif, system-ui, sans-serif; }}
+    main {{ width: min(420px, calc(100% - 32px)); background: #12131d; border: 1px solid rgba(255,255,255,0.07);
+      border-radius: 18px; padding: 28px; box-shadow: 0 20px 60px rgba(0,0,0,0.35); }}
+    .mark {{ width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center;
+      background: linear-gradient(160deg, #c4b5fd, #7c3aed); font-weight: 700; }}
+    h1 {{ font-size: 22px; margin: 14px 0 6px; }}
+    p {{ color: #9b9caf; line-height: 1.5; }}
+    .notice {{ color: #fbbf24; }}
+    input[type=text] {{ width: 100%; box-sizing: border-box; padding: 12px; font-size: 24px; letter-spacing: 8px;
+      text-align: center; background: #1a1b2e; border: 1px solid rgba(255,255,255,0.1); border-radius: 10px;
+      color: white; margin: 12px 0; }}
+    button {{ display: inline-block; margin-top: 8px; background: #6d28d9; color: white; border: none; cursor: pointer;
+      border-radius: 10px; padding: 10px 20px; font-weight: 650; font-size: 16px; }}
+  </style>
+</head>
+<body>
+  <main>
+    <div class="mark">J</div>
+    <h1>{title}</h1>
+    {qr_section}
+    <p>Enter the 6-digit code from your authenticator app.</p>
+    {notice}
+    <form method="POST" action="/auth/totp/verify">
+      <input type="text" name="code" maxlength="6" pattern="[0-9]{{6}}" autocomplete="one-time-code" autofocus required />
+      <button type="submit">Verify</button>
+    </form>
+  </main>
+</body>
+</html>
+"""
 
 
 def read_session(fleet: Fleet, token: str | None) -> str | None:

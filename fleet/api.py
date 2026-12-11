@@ -18,9 +18,11 @@ from fleet.vault import delete_variable, upsert_variable
 from fleet.webhooks import body_limit, create_webhook, delete_webhook, receive, rotate_token, update_webhook
 from fleet.core import Fleet
 from fleet.google_auth import (
-    SESSION_COOKIE, STATE_COOKIE, SignInFailed, authorization_url, exchange_code, google_certs,
-    google_configured, issue_session, login_page, read_session, redirect_uri,
-    safe_next, verify_id_token, allowed_emails, _env,
+    SESSION_COOKIE, STATE_COOKIE, TOTP_PENDING_COOKIE, SignInFailed,
+    authorization_url, exchange_code, google_certs,
+    google_configured, issue_session, issue_totp_pending, login_page,
+    read_session, read_totp_pending, redirect_uri,
+    safe_next, totp_enabled, totp_page, verify_id_token, allowed_emails, _env,
 )
 
 INTAKE_HEADER = "authorization"
@@ -162,15 +164,55 @@ def create_app(fleet: Fleet) -> FastAPI:
             response = RedirectResponse("/login?error=verify", status_code=302)
             response.delete_cookie(STATE_COOKIE, path="/")
             return response
+        if totp_enabled(fleet):
+            response = RedirectResponse("/auth/totp", status_code=302)
+            response.set_cookie(TOTP_PENDING_COOKIE, issue_totp_pending(fleet, email), max_age=300, **cookie_flags(request))
+            response.delete_cookie(STATE_COOKIE, path="/")
+            return response
         response = RedirectResponse(safe_next("/"), status_code=302)
         response.set_cookie(SESSION_COOKIE, issue_session(fleet, email), max_age=7 * 24 * 60 * 60, **cookie_flags(request))
         response.delete_cookie(STATE_COOKIE, path="/")
+        return response
+
+    @app.get("/auth/totp")
+    def totp_challenge(request: Request, error: str = ""):
+        email = read_totp_pending(fleet, request.cookies.get(TOTP_PENDING_COOKIE))
+        if not email:
+            return RedirectResponse("/login?error=expired", status_code=302)
+        secret = fleet.get_secret("JOPS_TOTP_SECRET")
+        if not secret:
+            # Enrollment: generate secret, store it, show QR
+            from fleet.totp import generate_secret, provisioning_uri
+            secret = generate_secret()
+            fleet.put_secret("JOPS_TOTP_SECRET", secret)
+            uri = provisioning_uri(secret, email)
+            return HTMLResponse(totp_page(enrolling=True, qr_uri=uri))
+        allowed_errors = {"invalid", "expired"}
+        return HTMLResponse(totp_page(error=error if error in allowed_errors else ""))
+
+    @app.post("/auth/totp/verify")
+    async def totp_verify(request: Request):
+        email = read_totp_pending(fleet, request.cookies.get(TOTP_PENDING_COOKIE))
+        if not email:
+            return RedirectResponse("/login?error=expired", status_code=302)
+        form = await request.form()
+        code = str(form.get("code") or "").strip()
+        secret = fleet.get_secret("JOPS_TOTP_SECRET")
+        if not secret:
+            return RedirectResponse("/login?error=config", status_code=302)
+        from fleet.totp import verify
+        if not verify(secret, code):
+            return RedirectResponse("/auth/totp?error=invalid", status_code=302)
+        response = RedirectResponse(safe_next("/"), status_code=302)
+        response.set_cookie(SESSION_COOKIE, issue_session(fleet, email), max_age=7 * 24 * 60 * 60, **cookie_flags(request))
+        response.delete_cookie(TOTP_PENDING_COOKIE, path="/")
         return response
 
     @app.get("/auth/logout")
     def logout():
         response = RedirectResponse("/login", status_code=302)
         response.delete_cookie(SESSION_COOKIE, path="/")
+        response.delete_cookie(TOTP_PENDING_COOKIE, path="/")
         return response
 
     @app.get("/api/console")

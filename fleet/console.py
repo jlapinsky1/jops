@@ -126,6 +126,7 @@ def snapshot(fleet: Fleet) -> dict:
         "unavailable": UNAVAILABLE,
         "tools": tool_catalog(),
         "tool_choices": list(tool_names()),
+        "llm_usage": fleet.llm_usage(),
     }
 
 

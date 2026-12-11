@@ -406,6 +406,14 @@ class Fleet:
                   verdict TEXT NOT NULL,
                   PRIMARY KEY (app_id, channel, ts)
                 );
+                CREATE TABLE IF NOT EXISTS llm_calls (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  ts REAL NOT NULL,
+                  model TEXT NOT NULL,
+                  agent_id TEXT,
+                  tokens_in INTEGER,
+                  tokens_out INTEGER
+                );
                 """
             )
             _ensure_session_columns(conn)
@@ -850,6 +858,7 @@ class Fleet:
                     system, tools, messages_for_model(working), api_key,
                     model=agent.get("model") or "claude-sonnet-5-5",
                     max_tokens=int(agent.get("max_tokens") or 2048),
+                    agent_id=agent.get("id"),
                 )
             except Exception as exc:
                 note = f"The model call failed: {exc}"
@@ -864,7 +873,48 @@ class Fleet:
         working = close_open_tools(working, f"Stopped after {max_rounds} tool rounds.")
         return {"messages": working, "message": f"Stopped after {max_rounds} tool rounds.", "error": "Max iterations reached"}
 
-    def _anthropic(self, system: str, tools: list, messages: list, api_key: str, model: str = "claude-sonnet-5-5", max_tokens: int = 2048) -> dict:
+    def _check_llm_budget(self) -> str | None:
+        """Return an error string if the LLM call budget is exceeded, else None."""
+        now = time.time()
+        hourly_limit = int(self.get_secret("LLM_HOURLY_LIMIT") or 100)
+        daily_limit = int(self.get_secret("LLM_DAILY_LIMIT") or 1000)
+        with self._conn() as conn:
+            hour_count = conn.execute(
+                "SELECT COUNT(*) FROM llm_calls WHERE ts > ?", (now - 3600,)
+            ).fetchone()[0]
+            day_count = conn.execute(
+                "SELECT COUNT(*) FROM llm_calls WHERE ts > ?", (now - 86400,)
+            ).fetchone()[0]
+        if hour_count >= hourly_limit:
+            return f"LLM budget exceeded: {hour_count} calls in the last hour (limit {hourly_limit}). Calls are paused until the window resets."
+        if day_count >= daily_limit:
+            return f"LLM budget exceeded: {day_count} calls in the last 24h (limit {daily_limit}). Calls are paused until the window resets."
+        return None
+
+    def _record_llm_call(self, model: str, agent_id: str | None, usage: dict | None) -> None:
+        tokens_in = (usage or {}).get("input_tokens")
+        tokens_out = (usage or {}).get("output_tokens")
+        with self._conn() as conn:
+            conn.execute(
+                "INSERT INTO llm_calls(ts, model, agent_id, tokens_in, tokens_out) VALUES(?,?,?,?,?)",
+                (time.time(), model, agent_id, tokens_in, tokens_out),
+            )
+
+    def llm_usage(self) -> dict:
+        """Current LLM usage stats for the console."""
+        now = time.time()
+        with self._conn() as conn:
+            hour = conn.execute("SELECT COUNT(*), COALESCE(SUM(tokens_in),0), COALESCE(SUM(tokens_out),0) FROM llm_calls WHERE ts > ?", (now - 3600,)).fetchone()
+            day = conn.execute("SELECT COUNT(*), COALESCE(SUM(tokens_in),0), COALESCE(SUM(tokens_out),0) FROM llm_calls WHERE ts > ?", (now - 86400,)).fetchone()
+        return {
+            "hourly": {"calls": hour[0], "tokens_in": hour[1], "tokens_out": hour[2], "limit": int(self.get_secret("LLM_HOURLY_LIMIT") or 100)},
+            "daily": {"calls": day[0], "tokens_in": day[1], "tokens_out": day[2], "limit": int(self.get_secret("LLM_DAILY_LIMIT") or 1000)},
+        }
+
+    def _anthropic(self, system: str, tools: list, messages: list, api_key: str, model: str = "claude-sonnet-5-5", max_tokens: int = 2048, agent_id: str | None = None) -> dict:
+        budget_error = self._check_llm_budget()
+        if budget_error:
+            raise RuntimeError(budget_error)
         # Sonnet 4.5 retired on the Claude API on 2026-11-30. A request for it is a 404.
         model = {
             "claude-sonnet-4-5": "claude-sonnet-5-5",
@@ -892,7 +942,9 @@ class Fleet:
             },
         )
         with self._model_lock, urllib.request.urlopen(req, timeout=120) as resp:
-            return json.loads(resp.read().decode())
+            result = json.loads(resp.read().decode())
+        self._record_llm_call(model, agent_id, result.get("usage"))
+        return result
 
     def run_qa(self, app_id: str, issue_id: int | None = None) -> dict:
         app = self.get_app(app_id)

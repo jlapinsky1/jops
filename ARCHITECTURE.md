@@ -22,7 +22,7 @@ One turn:
 4. `dispatch` runs the call. A `skill_{name}` call returns that `SKILL.md` and the file list. `skill_resource` lists a file, reads one path, or executes a script. Any other name is an engine tool.
 5. Store the reply. Vault values are replaced with `[redacted]` before they are saved.
 
-Each agent stores its model, temperature, and max tokens. The seeded agents use `claude-sonnet-5-5`. A new agent defaults to that model, temperature `0.7`, and `42000` max tokens. The call sends the stored values. A turn stops after eight tool rounds. The key is the Settings variable `ANTHROPIC_API_KEY` (the older name `anthropic_api_key` still works). With no key, the session stays open and the reply tells the operator to store one. Tests skip the model and pass scripted tool calls instead.
+Each agent stores its model, temperature, and max tokens. The role file sets them. A new agent defaults to that model, temperature `0.7`, and `42000` max tokens. The call sends the stored values. A turn stops after eight tool rounds. The key is the Settings variable `ANTHROPIC_API_KEY` (the older name `anthropic_api_key` still works). With no key, the session stays open and the reply tells the operator to store one. Tests skip the model and pass scripted tool calls instead.
 
 ## Agents
 
@@ -30,11 +30,18 @@ An agent belongs to one app. The record is `id`, `app_id`, `display_name`, `desc
 
 Creating an agent in Mission Control picks the app, writes the display name, description, and instructions, and checks skills and engine tools. The model receives an engine tool when it is checked on that agent. `skill_{name}` tools and `skill_resource` are added from the skills list. An agent with no skills and no tools gets no `tools` field, so it can only answer in text.
 
-Three agents are seeded for the first app:
+Agents are built from two folders. `agents/<role>.md` defines a role once: its prompt, model, token limit, and the skills and tools every product's copy gets. `apps/<product>/app.json` turns roles on for that product under `agents` and adds that product's own grants. Startup stores one record per product and role, `<product>-<role>`.
 
-- A general chat, skills `agent-creator` and `skill-creator`, tool `agent_manager`. A session on this agent creates or revises an agent, and creates a skill. A skill is the tool a later session calls as `skill_{name}`. It does not run the suite or deploy.
-- A QA agent, skills `qa` and `database-read`, tools `qa`, `bash`, `logs`, and `execute_sql`. It runs the suite, reads logs and the database, and does not deploy.
-- A coder agent, skills `code`, `deploy`, and `database-read`, tools `bash`, `file_editor`, `qa`, `deploy`, `github_issue`, `logs`, and `execute_sql`.
+| Role | Base skills | Base tools | What it does |
+| --- | --- | --- | --- |
+| `general` (one shared record) | `agent-creator`, `skill-creator` | `agent_manager` | Creates or revises an agent, and creates a skill. It does not run the suite or deploy. |
+| `coder` | `code`, `deploy` | `bash`, `file_editor`, `qa`, `deploy`, `github_issue`, `logs` | Works an issue on a branch, runs QA, and deploys after QA passes. |
+| `qa` | `qa` | `qa`, `bash`, `logs` | Runs the suite and reads logs. It does not deploy. |
+| `reviewer` | none | `logs` | Spot-checks a product and returns a JSON verdict. Read-only. |
+
+Rivet adds `database-read` and `execute_sql` to its coder and QA. Jarvis adds `jarvis-behavior` and `slack` to its coder and reviewer. `coder_agent` and `qa_agent` in each `app.json` name the role that works issues and the role that checks.
+
+An agent created in Mission Control is stored as it is written. A generated role agent is rebuilt from its files at startup, so change those in `agents/`.
 
 Code lives in `fleet/console.py` (`create_agent`), `fleet/loop.py` (`build_turn`, `dispatch`), and `fleet/core.py` (`run_agent`, `continue_transcript`). The Agents page is `web/src/pages/work.tsx`.
 
@@ -46,7 +53,7 @@ Calling `skill_{name}` returns the `SKILL.md` body and the list of other files. 
 
 The script runs in a short-lived process. The parent starts from a scrubbed environment. The child is given every Settings variable and reads the names it needs. The run times out after 30 seconds. Output is capped and redacted. Bash and the model request do not receive those variables.
 
-Seeded skills are `alert`, `qa`, `code`, `deploy`, `skill-creator`, `database-read`, and `agent-creator`. `skill-creator` is the procedure for adding another skill in this shape. `database-read` tells the agent when a failed step should be checked with `execute_sql`, and `references/work-items.md` names the columns to compare.
+Shared skills live in `skills/`: `alert`, `qa`, `code`, `deploy`, `skill-creator`, and `agent-creator`. A skill only one product needs lives in `apps/<product>/skills/`: `database-read` for Rivet and `jarvis-behavior` for Jarvis. Startup seeds both folders. `skill-creator` is the procedure for adding another skill in this shape. `database-read` tells the agent when a failed step should be checked with `execute_sql`, and `references/work-items.md` names the columns to compare.
 
 Code lives in `fleet/loop.py`, `fleet/skill_md.py`, `fleet/skill_runner.py`, and `skills/`.
 
@@ -146,4 +153,5 @@ The home page checks those credentials. A missing token, an HTTP 401 or 403, or 
 | A new skill | `SKILL.md` with a description, plus `references/` or `scripts/` when the procedure needs them. The agent opens them with `skill_{name}` and `skill_resource`. |
 | A longer note | A file under `references/`. The model reads it with `skill_resource` `action=resource`. |
 | A scheduled task | A task store and a runner that calls the same turn. The Tasks page would read it. Today it only shows the suite command. |
-| Another app | A catalog JSON and agents for that app. Startup clones `git_remote` into `data/checkouts/<app>`. The loop in [AGENTS.md](AGENTS.md) stays the same. |
+| Another app | A folder `apps/<app>/` with `app.json` (catalog steps, remote, suite, deploy target, and the roles it turns on) and any product-only skills. No new agent file and no Python. Startup clones `git_remote` into `data/checkouts/<app>`. The loop in [AGENTS.md](AGENTS.md) stays the same. |
+| An agent role | A file `agents/<role>.md`, then turn it on in the products that need it. |

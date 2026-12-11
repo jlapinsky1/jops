@@ -12,6 +12,12 @@
   "coder_edits": true,
   "suite_command": "PYTHONPATH=jarvis-backend python3 -m pytest jarvis-backend/tests/test_slack_identity.py -q",
   "suite_cwd": ".",
+  "agents": {
+    "coder": {"skills": ["jarvis-behavior"], "tools": ["slack"]},
+    "reviewer": {"skills": ["jarvis-behavior"], "tools": ["slack"]}
+  },
+  "coder_agent": "coder",
+  "qa_agent": "reviewer",
   "steps": [
     {"workflow": "operations", "step": "job_failed", "owner": "tasks", "failure": "A scheduled job crashed. The traceback was posted for a person to notice. Fix the code and deploy."},
     {"workflow": "operations", "step": "preflight_failed", "owner": "tasks", "failure": "The morning pre-flight check found a token, auth, or connectivity failure it could not repair. The failed checks are listed below. If the recovery code is wrong, fix it and deploy. Do not invent, print, or commit a credential. If a check says a credential must be renewed, that renewal is the remediation and there may be no code change."},

@@ -19,7 +19,7 @@ class FleetTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.fleet = Fleet(Path(self.tmp.name) / "jops.sqlite", "test-bootstrap-key", github=MemoryGitHub())
         root = Path(__file__).resolve().parents[1]
-        seed_rivet(self.fleet, root / "fleet" / "catalogs" / "rivet.json", root / "skills", checkout=self.tmp.name)
+        seed_rivet(self.fleet, root / "apps" / "rivet" / "app.json", root / "skills", checkout=self.tmp.name)
         self.fleet.put_secret("github_token", "ghp_test_value_should_not_leak")
 
     def tearDown(self):
@@ -520,7 +520,7 @@ class FleetTest(unittest.TestCase):
         self.assertIsInstance(self.fleet._github_for_app(self.fleet.get_app("rivet")), MemoryGitHub)
 
         bare = Fleet(Path(self.tmp.name) / "live.sqlite", "test-bootstrap-key")
-        seed_rivet(bare, Path(__file__).resolve().parents[1] / "fleet" / "catalogs" / "rivet.json", Path(__file__).resolve().parents[1] / "skills")
+        seed_rivet(bare, Path(__file__).resolve().parents[1] / "apps" / "rivet" / "app.json", Path(__file__).resolve().parents[1] / "skills")
         bare.put_secret("github_token", "ghp_test_value_should_not_leak")
         self.assertIsInstance(bare._github_for_app(bare.get_app("rivet")), LiveGitHub)
 
@@ -718,7 +718,7 @@ class FleetTest(unittest.TestCase):
         from fleet.core import seed_jarvis
         from fleet.credentials import render_service_id, slack_bot_token
         root = Path(__file__).resolve().parents[1]
-        seed_jarvis(self.fleet, root / "fleet" / "catalogs" / "jarvis.json", root / "skills")
+        seed_jarvis(self.fleet, root / "apps" / "jarvis" / "app.json", root / "skills")
         app = self.fleet.get_app("jarvis")
         self.assertEqual(app["coder_agent"], "jarvis-coder")
         self.assertEqual(self.fleet.get_agent("jarvis-reviewer")["tools"], ["logs", "slack"])
@@ -822,12 +822,12 @@ class FleetTest(unittest.TestCase):
         result = self.fleet.run_qa("rivet")
         self.assertTrue(result["passed"], result["output"])
         root = Path(__file__).resolve().parents[1]
-        seed_jarvis(self.fleet, root / "fleet" / "catalogs" / "jarvis.json", root / "skills")
+        seed_jarvis(self.fleet, root / "apps" / "jarvis" / "app.json", root / "skills")
         jarvis = self.fleet.get_app("jarvis")
         jarvis["checkout"] = self.tmp.name
         jarvis["suite_cwd"] = "."
         self.fleet.save_app(jarvis)
-        seed_jarvis(self.fleet, root / "fleet" / "catalogs" / "jarvis.json", root / "skills")
+        seed_jarvis(self.fleet, root / "apps" / "jarvis" / "app.json", root / "skills")
         kept = self.fleet.get_app("jarvis")
         self.assertEqual(kept["checkout"], self.tmp.name)
         self.assertEqual(kept["suite_cwd"], self.tmp.name)
@@ -1181,7 +1181,7 @@ class FleetTest(unittest.TestCase):
         from fleet.core import seed_jarvis
         from fleet.watch import watch_once
         root = Path(__file__).resolve().parents[1]
-        seed_jarvis(self.fleet, root / "fleet" / "catalogs" / "jarvis.json", root / "skills")
+        seed_jarvis(self.fleet, root / "apps" / "jarvis" / "app.json", root / "skills")
         self.fleet.put_secret("SLACK_BOT_TOKEN", "xoxb-jarvis")
         threads = [
             [
@@ -1246,7 +1246,7 @@ class FleetTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             slack_read("xoxb-jarvis", "chat.postMessage", {"channel": "C0CGPR02SAF", "text": "no"})
         root = Path(__file__).resolve().parents[1]
-        seed_jarvis(self.fleet, root / "fleet" / "catalogs" / "jarvis.json", root / "skills")
+        seed_jarvis(self.fleet, root / "apps" / "jarvis" / "app.json", root / "skills")
         self.fleet.put_secret("SLACK_BOT_TOKEN", "xoxb-jarvis")
         self.fleet.put_secret("ANTHROPIC_API_KEY", "sk-test")
         methods = []
@@ -1329,6 +1329,75 @@ class FleetTest(unittest.TestCase):
 
 def _b64(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+class RoleFolderTest(unittest.TestCase):
+    """Each role is written once in agents/. A product folder only turns it on and adds grants."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(__file__).resolve().parents[1]
+        from cryptography.fernet import Fernet
+        from fleet.core import seed_apps
+        self.fleet = Fleet(Path(self.tmp.name) / "roles.sqlite", Fernet.generate_key().decode())
+        self.seeded = seed_apps(self.fleet, self.root)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_every_product_folder_is_seeded(self):
+        folders = sorted(path.parent.name for path in (self.root / "apps").glob("*/app.json"))
+        self.assertEqual(sorted(self.seeded), folders)
+
+    def test_coders_share_one_role_definition(self):
+        rivet = self.fleet.get_agent("rivet-coder")
+        jarvis = self.fleet.get_agent("jarvis-coder")
+        self.assertEqual(rivet["role"], "coder")
+        self.assertEqual(jarvis["role"], "coder")
+        self.assertEqual(rivet["instructions"].replace("Rivet", "{product}"), jarvis["instructions"].replace("Jarvis", "{product}"))
+        for key in ("model", "temperature", "max_tokens"):
+            self.assertEqual(rivet[key], jarvis[key])
+
+    def test_product_grants_stay_with_their_product(self):
+        self.assertIn("execute_sql", self.fleet.get_agent("rivet-coder")["tools"])
+        self.assertNotIn("execute_sql", self.fleet.get_agent("jarvis-coder")["tools"])
+        self.assertIn("slack", self.fleet.get_agent("jarvis-coder")["tools"])
+        self.assertNotIn("slack", self.fleet.get_agent("rivet-coder")["tools"])
+        self.assertIn("jarvis-behavior", self.fleet.get_agent("jarvis-reviewer")["skills"])
+
+    def test_app_points_at_its_role_agents(self):
+        self.assertEqual(self.fleet.get_app("rivet")["coder_agent"], "rivet-coder")
+        self.assertEqual(self.fleet.get_app("rivet")["qa_agent"], "rivet-qa")
+        self.assertEqual(self.fleet.get_app("jarvis")["qa_agent"], "jarvis-reviewer")
+
+    def test_shared_role_is_one_record(self):
+        general = self.fleet.get_agent("general")
+        self.assertEqual(general["role"], "general")
+        self.assertNotIn("You are a helpful assistant. You are given a task", general["instructions"])
+
+    def test_agents_that_edit_code_have_room_to_write(self):
+        for agent_id in ("rivet-coder", "jarvis-coder"):
+            self.assertGreaterEqual(self.fleet.get_agent(agent_id)["max_tokens"], 8192)
+
+    def test_every_skill_has_a_description(self):
+        from fleet.skill_md import parse_skill_md
+        files = list((self.root / "skills").glob("*/SKILL.md")) + list((self.root / "apps").glob("*/skills/*/SKILL.md"))
+        self.assertTrue(files)
+        for path in files:
+            meta, _ = parse_skill_md(path.read_text())
+            self.assertEqual(meta["name"], path.parent.name, path)
+
+    def test_every_granted_skill_and_role_exists(self):
+        import json
+        from fleet.agent_md import load_role
+        skills = {path.parent.name for path in (self.root / "skills").glob("*/SKILL.md")}
+        skills |= {path.parent.name for path in (self.root / "apps").glob("*/skills/*/SKILL.md")}
+        for app_json in (self.root / "apps").glob("*/app.json"):
+            roles = json.loads(app_json.read_text()).get("agents") or {}
+            for role, grants in roles.items():
+                fields, _ = load_role(self.root / "agents", role)
+                for name in list(fields.get("skills") or []) + list(grants.get("skills") or []):
+                    self.assertIn(name, skills, f"{app_json.parent.name}/{role}")
 
 
 if __name__ == "__main__":

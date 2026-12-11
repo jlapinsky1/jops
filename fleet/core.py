@@ -62,6 +62,18 @@ def check_git_command(command: str, branch: str | None) -> str | None:
     return None
 
 
+def _check_written_file(target: Path) -> str | None:
+    """Return an error if a written file is corrupt."""
+    if target.suffix != ".py":
+        return None
+    import ast
+    try:
+        ast.parse(target.read_text())
+    except SyntaxError as exc:
+        return f"Blocked: the written file has a syntax error and was reverted. {exc}"
+    return None
+
+
 class MemoryGitHub:
     """Issue and pull-request stand-in used when no GitHub token is stored."""
 
@@ -689,6 +701,10 @@ class Fleet:
                 raise FileExistsError(str(target))
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(kwargs.get("file_text") or "")
+            error = _check_written_file(target)
+            if error:
+                target.unlink()
+                return {"ok": False, "output": error}
             return {"ok": True, "output": f"created {target}"}
         text = target.read_text()
         if command == "str_replace":
@@ -696,12 +712,20 @@ class Fleet:
             if text.count(old) != 1:
                 raise ValueError("old_str must match exactly once")
             target.write_text(text.replace(old, kwargs.get("new_str") or "", 1))
+            error = _check_written_file(target)
+            if error:
+                target.write_text(text)
+                return {"ok": False, "output": error}
             return {"ok": True, "output": "replaced"}
         if command == "insert":
             lines = text.splitlines(keepends=True)
             idx = int(kwargs["insert_line"])
             lines.insert(idx, kwargs.get("new_str") or "")
             target.write_text("".join(lines))
+            error = _check_written_file(target)
+            if error:
+                target.write_text(text)
+                return {"ok": False, "output": error}
             return {"ok": True, "output": "inserted"}
         raise ValueError(f"Unknown file_editor command {command}")
 
@@ -1311,11 +1335,25 @@ def _post_json(url: str, headers: dict, payload: dict | None = None) -> str:
         return f"error {exc.reason}"
 
 
-def seed_rivet(fleet: Fleet, catalog_path: Path, skills_dir: Path, checkout: str | None = None) -> None:
-    catalog = json.loads(catalog_path.read_text())
+def seed_app(fleet: Fleet, app_dir: Path, agents_dir: Path, skills_dir: Path, checkout: str | None = None) -> dict:
+    """Register one product from its folder: apps/<product>/app.json plus apps/<product>/skills/.
+
+    Each role the product turns on is read from agents/<role>.md and stored as one
+    agent record for this product. The role file is the only place its prompt and
+    settings are written.
+    """
+    from fleet.agent_md import build_agent, load_role, role_agent_id
+
+    app_dir = Path(app_dir)
+    catalog = json.loads((app_dir / "app.json").read_text())
     catalog["id"] = catalog.get("id") or catalog["app_id"]
-    catalog["coder_agent"] = "rivet-coder"
-    catalog["qa_agent"] = "rivet-qa"
+    roles = catalog.pop("agents", None) or {}
+    loaded = {role: load_role(agents_dir, role) for role in roles}
+    catalog["roles"] = list(roles)
+    for key in ("coder_agent", "qa_agent"):
+        role = catalog.get(key)
+        if role in loaded:
+            catalog[key] = role_agent_id(catalog["id"], role, bool(loaded[role][0].get("shared")))
     catalog["github_repo"] = _repo_from_remote(catalog["git_remote"])
     if checkout:
         catalog["checkout"] = checkout
@@ -1323,84 +1361,32 @@ def seed_rivet(fleet: Fleet, catalog_path: Path, skills_dir: Path, checkout: str
     else:
         _keep_checkout(fleet, catalog)
     fleet.save_app(catalog)
-    fleet.save_agent({
-        "id": "general",
-        "app_id": "rivet",
-        "display_name": "General",
-        "description": "Ask a general question, create or revise an agent, or add a skill.",
-        "department": "General",
-        "model": "claude-sonnet-5-5",
-        "temperature": 0.7,
-        "max_tokens": 42000,
-        "instructions": "You are a helpful assistant. You are given a task and you need to answer it.",
-        "skills": ["agent-creator", "skill-creator"],
-        "tools": ["agent_manager"],
-    })
-    fleet.save_agent({
-        "id": "rivet-qa",
-        "app_id": "rivet",
-        "display_name": "Rivet QA",
-        "description": "Run the Rivet regression suite and read logs and the database when a step fails.",
-        "department": "General",
-        "model": "claude-sonnet-5-5",
-        "temperature": 0.7,
-        "max_tokens": 2048,
-        "instructions": "Run the Rivet regression suite. Read logs and the database when a step fails. Do not deploy.",
-        "skills": ["qa", "database-read"],
-        "tools": ["qa", "bash", "logs", "execute_sql"],
-    })
-    fleet.save_agent({
-        "id": "rivet-coder",
-        "app_id": "rivet",
-        "display_name": "Rivet Coder",
-        "description": "Fix a GitHub issue on a branch, run QA, and deploy only after QA passes.",
-        "department": "General",
-        "model": "claude-sonnet-5-5",
-        "temperature": 0.7,
-        "max_tokens": 2048,
-        "instructions": "Fix the GitHub issue on a branch. Read the logs and the database before editing. Run QA. Deploy only after QA passes. Never commit on the default branch.",
-        "skills": ["code", "deploy", "database-read"],
-        "tools": ["bash", "file_editor", "qa", "deploy", "github_issue", "logs", "execute_sql"],
-    })
-    for name in ("alert", "qa", "code", "deploy", "skill-creator", "database-read", "agent-creator"):
-        _save_skill_folder(fleet, skills_dir, name)
+    for folder in sorted(Path(skills_dir).iterdir()) if Path(skills_dir).is_dir() else []:
+        _save_skill_folder(fleet, Path(skills_dir), folder.name)
+    own_skills = app_dir / "skills"
+    for folder in sorted(own_skills.iterdir()) if own_skills.is_dir() else []:
+        _save_skill_folder(fleet, own_skills, folder.name)
+    for role, (fields, body) in loaded.items():
+        fleet.save_agent(build_agent(catalog, role, fields, body, roles[role]))
+    return catalog
+
+
+def seed_apps(fleet: Fleet, root: Path) -> list[str]:
+    """Register every product folder under apps/."""
+    seeded = []
+    for app_json in sorted((Path(root) / "apps").glob("*/app.json")):
+        catalog = seed_app(fleet, app_json.parent, Path(root) / "agents", Path(root) / "skills")
+        seeded.append(catalog["id"])
+    return seeded
+
+
+def seed_rivet(fleet: Fleet, catalog_path: Path, skills_dir: Path, checkout: str | None = None) -> None:
+    """Kept for callers that name one product. The product folder is the catalog's folder."""
+    seed_app(fleet, Path(catalog_path).parent, Path(skills_dir).parent / "agents", skills_dir, checkout)
 
 
 def seed_jarvis(fleet: Fleet, catalog_path: Path, skills_dir: Path) -> None:
-    catalog = json.loads(catalog_path.read_text())
-    catalog["id"] = catalog.get("id") or catalog["app_id"]
-    catalog["coder_agent"] = "jarvis-coder"
-    catalog["qa_agent"] = "jarvis-reviewer"
-    catalog["github_repo"] = _repo_from_remote(catalog["git_remote"])
-    _keep_checkout(fleet, catalog)
-    fleet.save_app(catalog)
-    fleet.save_agent({
-        "id": "jarvis-reviewer",
-        "app_id": "jarvis",
-        "display_name": "Jarvis Reviewer",
-        "description": "Spot-check the engineering channel and decide whether Jarvis did its job.",
-        "department": "General",
-        "model": "claude-haiku-5-5",
-        "temperature": 0.2,
-        "max_tokens": 2048,
-        "instructions": "You spot-check Jarvis. Reply with the JSON verdict and nothing else. Do not open an issue, edit code, or deploy. JOPS opens the issue and starts the coder. Slack is read-only: never post, react, or join.",
-        "skills": ["jarvis-behavior"],
-        "tools": ["logs", "slack"],
-    })
-    fleet.save_agent({
-        "id": "jarvis-coder",
-        "app_id": "jarvis",
-        "display_name": "Jarvis Coder",
-        "description": "When a review or a job failure says Jarvis missed, change the prompt, a skill, or the code, then deploy after QA.",
-        "department": "General",
-        "model": "claude-sonnet-5-5",
-        "temperature": 0.3,
-        "max_tokens": 8192,
-        "instructions": "Read the review. Decide whether the prompt, a skill, or the code is what will make Jarvis do this job next time. Make that change on the branch. Do not special-case one ticket or one sentence. Deploy only after QA passes. Never commit on the default branch.",
-        "skills": ["code", "jarvis-behavior", "deploy"],
-        "tools": ["bash", "file_editor", "qa", "deploy", "github_issue", "logs", "slack"],
-    })
-    _save_skill_folder(fleet, skills_dir, "jarvis-behavior")
+    seed_app(fleet, Path(catalog_path).parent, Path(skills_dir).parent / "agents", skills_dir)
 
 
 def _save_skill_folder(fleet: Fleet, skills_dir: Path, name: str) -> None:

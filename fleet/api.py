@@ -385,16 +385,9 @@ def build_default_app() -> FastAPI:
     token = __import__("os").environ.get("JOPS_INTAKE_TOKEN")
     if token:
         fleet.put_secret("intake_token", token)
-    from fleet.core import fill_resolutions, resume_pytest_blocked, seed_jarvis, seed_rivet, sync_production_checkout
-    skills = root / "skills"
-    rivet = root / "fleet" / "catalogs" / "rivet.json"
-    jarvis = root / "fleet" / "catalogs" / "jarvis.json"
-    if rivet.exists():
-        seed_rivet(fleet, rivet, skills)
-        print("[jops] rivet checkout", sync_production_checkout(fleet, "rivet", data / "checkouts"))
-    if jarvis.exists():
-        seed_jarvis(fleet, jarvis, skills)
-        print("[jops] jarvis checkout", sync_production_checkout(fleet, "jarvis", data / "checkouts"))
+    from fleet.core import fill_resolutions, resume_pytest_blocked, seed_apps, sync_production_checkout
+    for app_id in seed_apps(fleet, root):
+        print(f"[jops] {app_id} checkout", sync_production_checkout(fleet, app_id, data / "checkouts"))
     from fleet.watch import scrub_saved_threads, start_slack_watch
     scrub_saved_threads(fleet)
     start_slack_watch(fleet)

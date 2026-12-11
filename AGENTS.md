@@ -90,9 +90,17 @@ The agent then runs the same loop as a typed message. A new sender is a new webh
 
 ## Apps and tasks
 
-An app record holds the catalog steps, git remote, checkout, suite command, deploy target, and the agents for that app. Rivet is one catalog file. The loop has no branch for it. The checkout is a clone JOPS keeps of `origin/<default branch>`. That is the branch production deploys. A developer working tree is not that checkout. A fix branch is cut from the remote tip.
+An app record holds the catalog steps, git remote, checkout, suite command, deploy target, and the agents for that app. Rivet is one folder, `apps/rivet/`. The loop has no branch for it. The checkout is a clone JOPS keeps of `origin/<default branch>`. That is the branch production deploys. A developer working tree is not that checkout. A fix branch is cut from the remote tip.
 
 Working an issue means the coder agent uses the tools it was granted: git in the checkout, the log tool, GitHub issues, the file editor, QA, deploy. Which step failed comes from the catalog record and from log lines the log tool returns. The step list is not copied into the prompt and not written as a chain of conditions.
+
+## Agent roles
+
+A role (coder, QA, reviewer, general) is written once, in `agents/<role>.md`. The frontmatter holds the model, token limit, and the skills and tools every product's copy gets. The body is the system prompt, with `{product}` for the product's name.
+
+A product turns a role on under `agents` in its `app.json` and adds only what is specific to it: extra skills and tools. `seed_app` builds one record per product and role, `<product>-<role>`, or one record named for the role when the role file says `shared: true`. `coder_agent` and `qa_agent` in `app.json` name roles.
+
+Do not write an agent's prompt or settings in Python or in a product folder. Do not copy a role to make a product variant. A difference between products is a grant in `app.json` or a skill in `apps/<product>/skills/`.
 
 ## Credentials
 
@@ -103,6 +111,8 @@ Settings variables use `UPPER_SNAKE` names. Skill scripts and the QA command rec
 ## When adding code
 
 - Add a capability as a registered tool or as skill files.
+- Add an agent as a role file in `agents/`. Turn it on for a product in that product's `app.json`.
+- Add a product as a folder under `apps/`.
 - Keep `SKILL.md` to the procedure. Put long notes in `references/`.
 - Put the frontmatter description on the skill tool line. That is the catalog text.
 - Open the AI QRT source for the mechanism and match it in the first implementation.
@@ -126,7 +136,8 @@ Settings variables use `UPPER_SNAKE` names. Skill scripts and the QA command rec
 | Skill markdown rules | `fleet/skill_md.py` |
 | Script run and vault injection | `fleet/skill_runner.py` |
 | Webhooks | `fleet/webhooks.py` |
-| App catalog | `fleet/catalogs/*.json` |
+| Products | `apps/<product>/app.json`, with product-only skills in `apps/<product>/skills/` |
+| Agent roles | `agents/<role>.md`, built per product by `seed_app` in `fleet/core.py` |
 | Production checkout | `sync_production_checkout` and `cut_issue_branch` in `fleet/core.py` |
 | Log breakdown | `fleet/logs.py`, registered as `logs` |
 | Read-only SQL | `fleet/sql_read.py`, registered as `execute_sql` |

@@ -85,8 +85,10 @@ def read_totp_pending(fleet: Fleet, token: str | None) -> str | None:
 
 
 def totp_enabled(fleet: Fleet) -> bool:
-    """TOTP is enabled when the secret is enrolled."""
-    return bool(fleet.get_secret("JOPS_TOTP_SECRET"))
+    """TOTP is active when enrolled, or when the env var requests enrollment."""
+    if fleet.get_secret("JOPS_TOTP_SECRET"):
+        return True
+    return _env("JOPS_TOTP_ENABLED").lower() in ("1", "true", "yes")
 
 
 def totp_page(error: str = "", enrolling: bool = False, qr_uri: str = "") -> str:

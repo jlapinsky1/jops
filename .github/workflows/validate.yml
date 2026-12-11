@@ -1,0 +1,67 @@
+name: Validate
+
+  on:
+    push:
+      branches: [master]
+    pull_request:
+      branches: [master]
+
+  jobs:
+    validate:
+      runs-on: ubuntu-latest
+      steps:
+        - uses: actions/checkout@v4
+
+        - uses: actions/setup-python@v5
+          with:
+            python-version: "3.13"
+
+        - name: Python syntax check
+          run: |
+            bad=0
+            for f in $(find . -name '*.py' -not -path './.venv/*'); do
+              if ! python3 -c "import ast; ast.parse(open('$f').read())" 2>/dev/null; then
+                echo "FAIL: $f does not parse"
+                bad=1
+              fi
+            done
+            exit $bad
+
+        - name: File size sanity
+          run: |
+            bad=0
+            for f in $(find . -name '*.py' -not -path './.venv/*'); do
+              lines=$(wc -l < "$f")
+              if [ "$lines" -gt 10000 ]; then
+                echo "FAIL: $f has $lines lines (limit 10000)"
+                bad=1
+              fi
+            done
+            exit $bad
+
+        - name: Diff size check
+          if: github.event_name == 'pull_request'
+          run: |
+            bad=0
+            git fetch origin ${{ github.base_ref }} --depth=1
+            for line in $(git diff --numstat origin/${{ github.base_ref }}...HEAD | awk '{print $1 ":" $2 ":" $3}'); do
+              added=$(echo "$line" | cut -d: -f1)
+              deleted=$(echo "$line" | cut -d: -f2)
+              file=$(echo "$line" | cut -d: -f3)
+              if [ "$added" = "-" ]; then continue; fi
+              total=$((added + deleted))
+              if [ "$total" -gt 1000 ]; then
+                echo "WARNING: $file changed $total lines"
+                bad=1
+              fi
+            done
+            if [ "$bad" -eq 1 ]; then
+              echo "One or more files have very large diffs."
+              exit 1
+            fi
+
+        - name: Install dependencies
+          run: pip install -r requirements.txt
+
+        - name: Run tests
+          run: python -m pytest tests/ -q

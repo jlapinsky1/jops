@@ -487,6 +487,11 @@ class Fleet:
             raise KeyError(agent_id)
         return json.loads(row["record"])
 
+    def delete_agent(self, agent_id: str) -> bool:
+        with self._conn() as conn:
+            conn.execute("DELETE FROM agents WHERE id=?", (agent_id,))
+            return conn.total_changes > 0
+
     def save_skill(self, name: str, instructions: str) -> None:
         with self._conn() as conn:
             conn.execute(
@@ -1385,11 +1390,22 @@ def seed_app(fleet: Fleet, app_dir: Path, agents_dir: Path, skills_dir: Path, ch
 
 
 def seed_apps(fleet: Fleet, root: Path) -> list[str]:
-    """Register every product folder under apps/."""
+    """Register every product folder under apps/. Remove stale agent records afterwards."""
     seeded = []
+    seeded_agent_ids: set[str] = set()
     for app_json in sorted((Path(root) / "apps").glob("*/app.json")):
         catalog = seed_app(fleet, app_json.parent, Path(root) / "agents", Path(root) / "skills")
         seeded.append(catalog["id"])
+        from fleet.agent_md import role_agent_id, load_role
+        agents_dir = Path(root) / "agents"
+        for role in catalog.get("roles") or []:
+            fields, _ = load_role(agents_dir, role)
+            seeded_agent_ids.add(role_agent_id(catalog["id"], role, bool(fields.get("shared"))))
+    with fleet._conn() as conn:
+        rows = conn.execute("SELECT id, app_id FROM agents").fetchall()
+    for row in rows:
+        if row["app_id"] in seeded and row["id"] not in seeded_agent_ids:
+            fleet.delete_agent(row["id"])
     return seeded
 
 

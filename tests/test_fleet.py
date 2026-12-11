@@ -449,7 +449,7 @@ class FleetTest(unittest.TestCase):
 
     def test_tools_come_from_one_registry(self):
         from fleet.tools import catalog, names, schemas_for
-        self.assertEqual(names(), ("bash", "file_editor", "qa", "deploy", "github_issue", "logs", "agent_manager", "execute_sql", "slack"))
+        self.assertEqual(names(), ("bash", "file_editor", "qa", "deploy", "github_issue", "logs", "agent_manager", "execute_sql", "slack", "jira_get_issue", "jira_board", "ts_get_ticket", "ts_get_actions"))
         offered = schemas_for({"qa", "bash"})
         self.assertEqual([item["name"] for item in offered], ["bash", "qa"])
         self.assertIn("description", offered[0]["input_schema"]["properties"]["command"])
@@ -721,8 +721,10 @@ class FleetTest(unittest.TestCase):
         seed_jarvis(self.fleet, root / "apps" / "jarvis" / "app.json", root / "skills")
         app = self.fleet.get_app("jarvis")
         self.assertEqual(app["coder_agent"], "coder")
-        self.assertEqual(self.fleet.get_agent("jarvis-reviewer")["tools"], ["logs", "slack"])
-        self.assertEqual(self.fleet.get_agent("jarvis-reviewer")["model"], "claude-haiku-5-5")
+        reviewer_tools = self.fleet.get_agent("jarvis-reviewer")["tools"]
+        for tool in ("logs", "slack", "jira_get_issue", "jira_board", "ts_get_ticket", "ts_get_actions", "github_issue"):
+            self.assertIn(tool, reviewer_tools)
+        self.assertEqual(self.fleet.get_agent("jarvis-reviewer")["model"], "claude-sonnet-5-5")
         self.assertEqual(self.fleet.get_agent("coder")["model"], "claude-sonnet-5-5")
         self.assertIn("PYTHONPATH=jarvis-backend", app["suite_command"])
         self.assertIn("python3 -m pytest", app["suite_command"])

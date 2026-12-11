@@ -27,6 +27,32 @@ Count it as a miss when Jarvis:
 
 The reply that does the job creates the ticket in TSP with the AIAuto label, then posts the ticket key in the thread.
 
+## Support queue coverage
+
+Every prioritized support ticket should have a corresponding TSP Jira issue. When you see a support ticket number in a thread or on the board, verify the link exists. Count it as a gap when:
+
+- a support ticket has no linked Jira issue
+- a Jira issue references a support ticket that does not link back
+- Sentinel's coverage report says everything is linked but a spot check finds an unlinked ticket
+
+## Support comment noise
+
+Comments synced to the support platform must be substantive. Count it as noise when:
+
+- the same ticket gets more than 3 comments in one status without the status changing
+- comments are repetitive filler ("still investigating", "continuing to evaluate")
+- the comment count on a stalled ticket keeps climbing without forward movement
+- the 3-comment per-status circuit breaker was bypassed or failed to fire
+
+## Board hygiene
+
+The Jira board should flow. Count it as unhealthy when:
+
+- tickets sit in Blocked or Question for more than 5 days without a next step
+- QA or merge-ready tickets go stale beyond 3 days
+- tickets have no assignee and no one is pinged
+- Grooming items pile up without being triaged or closed
+
 ## When you are reviewing
 
-Say whether the newest Jarvis reply did that job. Describe what you saw and what the job required. Do not propose an edit, open an issue, or deploy. Slack is read-only. Do not post, react, or join a channel.
+Say whether the newest Jarvis reply did that job. Describe what you saw and what the job required. Cross-check Sentinel's reports against what the board and tickets actually show. Do not propose an edit, open an issue, or deploy. Slack is read-only. Do not post, react, or join a channel.

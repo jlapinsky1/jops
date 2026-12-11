@@ -439,3 +439,252 @@ register(
     ],
     _slack,
 )
+
+
+# ---------------------------------------------------------------------------
+# Jira (read-only)
+# ---------------------------------------------------------------------------
+
+def _jira_creds(fleet):
+    """Return (server_url, auth_tuple) or raise."""
+    import urllib.request
+    server = fleet.get_secret("JIRA_SERVER_URL")
+    email = fleet.get_secret("JIRA_EMAIL")
+    token = fleet.get_secret("JIRA_API_TOKEN")
+    if not all((server, email, token)):
+        raise ValueError("Store JIRA_SERVER_URL, JIRA_EMAIL, and JIRA_API_TOKEN in Settings.")
+    return server.rstrip("/"), (email, token)
+
+
+def _jira_request(server, auth, path, params=None):
+    import urllib.request, urllib.parse, base64
+    url = f"{server}{path}"
+    if params:
+        url += "?" + urllib.parse.urlencode(params)
+    cred = base64.b64encode(f"{auth[0]}:{auth[1]}".encode()).decode()
+    req = urllib.request.Request(url, headers={
+        "Accept": "application/json",
+        "Authorization": f"Basic {cred}",
+    })
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        import json as _json
+        return _json.loads(resp.read().decode())
+
+
+def _flatten_adf(node):
+    """Extract text from Jira Atlassian Document Format."""
+    if isinstance(node, str):
+        return node
+    if isinstance(node, dict):
+        if node.get("type") == "text":
+            return node.get("text", "")
+        return " ".join(_flatten_adf(c) for c in node.get("content", []))
+    if isinstance(node, list):
+        return " ".join(_flatten_adf(item) for item in node)
+    return ""
+
+
+def _jira_get_issue(fleet, tool_input: dict, agent: dict) -> dict:
+    key = (tool_input.get("issue_key") or "").strip().upper()
+    if not key:
+        return {"ok": False, "output": "issue_key is required."}
+    try:
+        server, auth = _jira_creds(fleet)
+    except ValueError as exc:
+        return {"ok": False, "output": str(exc)}
+    try:
+        issue = _jira_request(server, auth, f"/rest/api/3/issue/{key}",
+                              {"fields": "summary,status,assignee,labels,description,statuscategorychangedate"})
+    except Exception as exc:
+        return {"ok": False, "output": f"Jira fetch failed: {exc}"}
+    fields = issue.get("fields") or {}
+    # Fetch comments
+    comments = []
+    try:
+        cdata = _jira_request(server, auth, f"/rest/api/3/issue/{key}/comment", {"maxResults": "50"})
+        for c in (cdata.get("comments") or [])[-10:]:
+            body = c.get("body", {})
+            text = _flatten_adf(body) if isinstance(body, dict) else str(body)
+            comments.append({
+                "created": c.get("created"),
+                "author": ((c.get("author") or {}).get("displayName")),
+                "text": (text or "")[:500],
+            })
+    except Exception:
+        pass
+    return {"ok": True, "output": {
+        "key": issue.get("key"),
+        "summary": fields.get("summary"),
+        "status": ((fields.get("status") or {}).get("name")),
+        "assignee": ((fields.get("assignee") or {}).get("displayName")),
+        "labels": fields.get("labels") or [],
+        "days_in_status": _days_in_status(fields.get("statuscategorychangedate")),
+        "comments": comments,
+    }}
+
+
+def _days_in_status(changed_date: str | None) -> int | None:
+    if not changed_date:
+        return None
+    from datetime import datetime, timezone
+    try:
+        dt = datetime.fromisoformat(changed_date.replace("Z", "+00:00"))
+        return (datetime.now(timezone.utc) - dt).days
+    except Exception:
+        return None
+
+
+def _jira_board(fleet, tool_input: dict, agent: dict) -> dict:
+    try:
+        server, auth = _jira_creds(fleet)
+    except ValueError as exc:
+        return {"ok": False, "output": str(exc)}
+    project = (tool_input.get("project") or "TSP").strip().upper()
+    labels = tool_input.get("labels") or "QRTSelected,AiAuto"
+    label_list = [l.strip() for l in labels.split(",") if l.strip()]
+    label_clause = " OR ".join(f'labels = "{l}"' for l in label_list)
+    jql = f'project = "{project}" AND ({label_clause}) AND statusCategory != Done'
+    try:
+        data = _jira_request(server, auth, "/rest/api/3/search/jql", {
+            "jql": jql,
+            "fields": "key,summary,status,assignee,labels,statuscategorychangedate",
+            "maxResults": "100",
+        })
+    except Exception as exc:
+        return {"ok": False, "output": f"Jira board fetch failed: {exc}"}
+    by_status: dict[str, list] = {}
+    for issue in data.get("issues") or []:
+        f = issue.get("fields") or {}
+        status = ((f.get("status") or {}).get("name")) or "Unknown"
+        entry = {
+            "key": issue.get("key"),
+            "summary": (f.get("summary") or "")[:100],
+            "assignee": ((f.get("assignee") or {}).get("displayName")),
+            "days_in_status": _days_in_status(f.get("statuscategorychangedate")),
+        }
+        by_status.setdefault(status, []).append(entry)
+    # Sort each group by days_in_status descending
+    for entries in by_status.values():
+        entries.sort(key=lambda e: e.get("days_in_status") or 0, reverse=True)
+    return {"ok": True, "output": {
+        "total": len(data.get("issues") or []),
+        "by_status": by_status,
+    }}
+
+
+register(
+    "jira_get_issue",
+    "Read a Jira issue: status, assignee, labels, days in current status, and recent comments. Read-only.",
+    [Parameter("issue_key", "string", True, "Jira issue key, e.g. TSP-1234.")],
+    _jira_get_issue,
+)
+register(
+    "jira_board",
+    "Snapshot of active Jira board tickets grouped by status. Shows days in status to find stale items. Read-only.",
+    [
+        Parameter("project", "string", False, "Jira project key. Default TSP."),
+        Parameter("labels", "string", False, "Comma-separated labels to filter. Default QRTSelected,AiAuto."),
+    ],
+    _jira_board,
+)
+
+
+# ---------------------------------------------------------------------------
+# TeamSupport (read-only)
+# ---------------------------------------------------------------------------
+
+def _ts_creds(fleet):
+    """Return (base_url, auth_tuple) or raise."""
+    username = fleet.get_secret("TEAMSUPPORT_USERNAME")
+    password = fleet.get_secret("TEAMSUPPORT_PASSWORD")
+    if not all((username, password)):
+        raise ValueError("Store TEAMSUPPORT_USERNAME and TEAMSUPPORT_PASSWORD in Settings.")
+    base = fleet.get_secret("TEAMSUPPORT_URL") or "https://app.na5.teamsupport.com/api/json/tickets/"
+    return base.rstrip("/") + "/", (username, password)
+
+
+def _ts_request(base_url, auth, path=""):
+    import urllib.request, base64
+    url = f"{base_url}{path}"
+    cred = base64.b64encode(f"{auth[0]}:{auth[1]}".encode()).decode()
+    req = urllib.request.Request(url, headers={
+        "Accept": "application/json",
+        "User-Agent": "cloud agent",
+        "Authorization": f"Basic {cred}",
+    })
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        import json as _json
+        return _json.loads(resp.read().decode())
+
+
+def _ts_get_ticket(fleet, tool_input: dict, agent: dict) -> dict:
+    ticket_number = (tool_input.get("ticket_number") or "").strip()
+    if not ticket_number:
+        return {"ok": False, "output": "ticket_number is required."}
+    try:
+        base, auth = _ts_creds(fleet)
+    except ValueError as exc:
+        return {"ok": False, "output": str(exc)}
+    try:
+        data = _ts_request(base, auth, f"{ticket_number}?include=all")
+    except Exception as exc:
+        return {"ok": False, "output": f"TeamSupport fetch failed: {exc}"}
+    info = data.get("Ticket") or {}
+    return {"ok": True, "output": {
+        "number": info.get("TicketNumber") or ticket_number,
+        "id": info.get("TicketID"),
+        "name": info.get("Name"),
+        "status": info.get("Status"),
+        "type": info.get("TicketType"),
+        "severity": info.get("Severity"),
+        "jira_links": info.get("JiraLinks"),
+    }}
+
+
+def _ts_get_actions(fleet, tool_input: dict, agent: dict) -> dict:
+    ticket_number = (tool_input.get("ticket_number") or "").strip()
+    if not ticket_number:
+        return {"ok": False, "output": "ticket_number is required."}
+    limit = min(int(tool_input.get("limit") or 10), 50)
+    try:
+        base, auth = _ts_creds(fleet)
+    except ValueError as exc:
+        return {"ok": False, "output": str(exc)}
+    try:
+        data = _ts_request(base, auth, f"{ticket_number}/actions")
+    except Exception as exc:
+        return {"ok": False, "output": f"TeamSupport actions fetch failed: {exc}"}
+    actions = data.get("Actions") or []
+    # Return most recent actions
+    trimmed = []
+    for a in actions[-limit:]:
+        text = a.get("Description") or ""
+        # Strip HTML if present
+        if "<" in text:
+            import re
+            text = re.sub(r"<[^>]+>", " ", text)
+            text = " ".join(text.split())
+        trimmed.append({
+            "date": a.get("DateCreated"),
+            "creator": a.get("CreatorName"),
+            "type": a.get("ActionType"),
+            "text": text[:800],
+        })
+    return {"ok": True, "output": {"ticket_number": ticket_number, "actions": trimmed}}
+
+
+register(
+    "ts_get_ticket",
+    "Read a TeamSupport ticket by number: name, status, type, severity, and Jira links. Read-only.",
+    [Parameter("ticket_number", "string", True, "TeamSupport ticket number.")],
+    _ts_get_ticket,
+)
+register(
+    "ts_get_actions",
+    "Read recent TeamSupport ticket actions (comments). Read-only. Use to check comment volume and content.",
+    [
+        Parameter("ticket_number", "string", True, "TeamSupport ticket number."),
+        Parameter("limit", "integer", False, "Actions to return. Default 10. Maximum 50."),
+    ],
+    _ts_get_actions,
+)

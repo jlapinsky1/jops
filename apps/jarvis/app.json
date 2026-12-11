@@ -14,7 +14,7 @@
   "suite_cwd": ".",
   "agents": {
     "coder": {"skills": ["jarvis-behavior"], "tools": ["slack"]},
-    "reviewer": {"skills": ["jarvis-behavior"], "tools": ["slack"]}
+    "reviewer": {"skills": ["jarvis-behavior"], "tools": ["slack", "jira_get_issue", "jira_board", "ts_get_ticket", "ts_get_actions", "github_issue"]}
   },
   "coder_agent": "coder",
   "qa_agent": "reviewer",

@@ -10,11 +10,10 @@
   "suite_cwd": ".",
   "agents": {
     "general": {},
-    "coder": {"skills": ["database-read"], "tools": ["execute_sql"]},
-    "qa": {"skills": ["database-read"], "tools": ["execute_sql"]}
+    "coder": {"skills": ["database-read"], "tools": ["execute_sql"]}
   },
   "coder_agent": "coder",
-  "qa_agent": "qa",
+  "qa_agent": "coder",
   "steps": [
     {"workflow": "request", "step": "booking_stored", "owner": "create-booking", "failure": "The form errors and the request is not stored."},
     {"workflow": "request", "step": "customer_confirmed", "owner": "create-booking", "failure": "The customer does not get the request-received email."},

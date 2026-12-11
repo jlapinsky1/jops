@@ -798,8 +798,10 @@ class Fleet:
             return self.run_coder(int(issue_id))
         return {"ok": False, "output": "action must be list, create, comment, close, open_pr, or work."}
 
-    def run_agent(self, agent_id: str, message: str, scripted_calls: list[dict] | None = None) -> dict:
+    def run_agent(self, agent_id: str, message: str, scripted_calls: list[dict] | None = None, app_id: str | None = None) -> dict:
         agent = self.get_agent(agent_id)
+        if app_id:
+            agent = dict(agent, app_id=app_id)
         calls = []
         if scripted_calls is not None:
             for call in scripted_calls:
@@ -995,7 +997,7 @@ class Fleet:
         for attempt in range(CODER_ATTEMPTS):
             if app.get("coder_edits") and (self.get_secret("ANTHROPIC_API_KEY") or self.get_secret("anthropic_api_key")):
                 try:
-                    edited = self.run_agent(agent["id"], prompt)
+                    edited = self.run_agent(agent["id"], prompt, app_id=app["id"])
                 except Exception as exc:
                     edited = {"error": str(exc)}
                 if edited.get("error") and attempt + 1 == CODER_ATTEMPTS:
@@ -1148,7 +1150,7 @@ class Fleet:
                 issue,
                 "The branch conflicts with the default branch. Resolve every conflict marker in these files. "
                 "Keep both fixes when each one is still needed. Commit the resolution on this branch.\n\n" + brief,
-            ))
+            ), app_id=issue.get("app_id"))
         except Exception as exc:
             _git(Path(workspace), ["merge", "--abort"])
             return {"ok": False, "output": str(exc)}
@@ -1367,7 +1369,18 @@ def seed_app(fleet: Fleet, app_dir: Path, agents_dir: Path, skills_dir: Path, ch
     for folder in sorted(own_skills.iterdir()) if own_skills.is_dir() else []:
         _save_skill_folder(fleet, own_skills, folder.name)
     for role, (fields, body) in loaded.items():
-        fleet.save_agent(build_agent(catalog, role, fields, body, roles[role]))
+        agent_rec = build_agent(catalog, role, fields, body, roles[role])
+        if fields.get("shared"):
+            existing = None
+            try:
+                existing = fleet.get_agent(agent_rec["id"])
+            except KeyError:
+                pass
+            if existing:
+                from fleet.agent_md import _merge
+                agent_rec["skills"] = _merge(existing.get("skills"), agent_rec["skills"])
+                agent_rec["tools"] = _merge(existing.get("tools"), agent_rec["tools"])
+        fleet.save_agent(agent_rec)
     return catalog
 
 

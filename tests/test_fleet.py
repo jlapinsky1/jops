@@ -155,7 +155,7 @@ class FleetTest(unittest.TestCase):
     def test_tool_loop_runs_without_an_approval_prompt(self):
         workspace = Path(self.tmp.name) / "work"
         workspace.mkdir()
-        result = self.fleet.run_agent("rivet-coder", "edit the note", scripted_calls=[
+        result = self.fleet.run_agent("coder", "edit the note", scripted_calls=[
             {"name": "file_editor", "input": {"command": "create", "path": "fix.txt", "file_text": "done", "cwd": str(workspace)}},
             {"name": "bash", "input": {"command": "cat fix.txt", "cwd": str(workspace)}},
         ])
@@ -164,7 +164,7 @@ class FleetTest(unittest.TestCase):
     def test_console_snapshot_uses_records_and_hides_secrets(self):
         data = snapshot(self.fleet)
         self.assertEqual(data["counts"]["products"], 1)
-        self.assertEqual(data["counts"]["agents"], 3)
+        self.assertEqual(data["counts"]["agents"], 2)
         self.assertEqual(data["products"][0]["name"], "Rivet")
         self.assertEqual(data["products"][0]["health"], "healthy")
         blob = json.dumps(data)
@@ -308,7 +308,7 @@ class FleetTest(unittest.TestCase):
             upsert_variable(self.fleet, "stripe_secret_key", "nope")
 
     def test_a_chat_keeps_the_transcript_across_turns(self):
-        created = create_chat_session(self.fleet, "rivet-coder")
+        created = create_chat_session(self.fleet, "coder")
         post_session_message(self.fleet, created["id"], "The code word is apple.")
         post_session_message(self.fleet, created["id"], "What was the code word?")
         session = next(row for row in snapshot(self.fleet)["sessions"] if row["id"] == created["id"])
@@ -358,13 +358,13 @@ class FleetTest(unittest.TestCase):
         app["suite_command"] = "python3 -c 'print(\"suite-ok\")'"
         app["suite_cwd"] = self.tmp.name
         self.fleet.save_app(app)
-        created = create_chat_session(self.fleet, "rivet-coder")
+        created = create_chat_session(self.fleet, "coder")
         reply = post_session_message(self.fleet, created["id"], "Run the regression suite for Rivet")
         self.assertNotIn("suite-ok", reply["answer"])
         self.assertEqual(snapshot(self.fleet)["qa_runs"], [])
         self.assertEqual(snapshot(self.fleet)["sessions"][0]["title"], "Run the regression suite for Rivet")
-        moved = set_session_agent(self.fleet, created["id"], "rivet-qa")
-        self.assertEqual(moved["agent_id"], "rivet-qa")
+        moved = set_session_agent(self.fleet, created["id"], "general")
+        self.assertEqual(moved["agent_id"], "general")
         from fleet.console import delete_chat_session
         delete_chat_session(self.fleet, created["id"])
         self.assertEqual(snapshot(self.fleet)["sessions"], [])
@@ -377,7 +377,7 @@ class FleetTest(unittest.TestCase):
         created = create_webhook(
             self.fleet,
             "New Relic alerts",
-            "rivet-qa",
+            "coder",
             "Alert: {{ payload.condition_name }}\n{{ payload }}",
         )
         hook = created["webhook"]
@@ -399,7 +399,7 @@ class FleetTest(unittest.TestCase):
         self.assertEqual(status, 202)
         snap = snapshot(self.fleet)
         session = snap["sessions"][0]
-        self.assertEqual(session["agent_id"], "rivet-qa")
+        self.assertEqual(session["agent_id"], "coder")
         self.assertEqual(session["title"], "New Relic alerts")
         user = next(row for row in snap["messages"] if row["scope"] == f"chat:{session['id']}" and row["role"] == "user")
         self.assertIn("Alert: error rate", user["body"])
@@ -456,7 +456,7 @@ class FleetTest(unittest.TestCase):
         snap = snapshot(self.fleet)
         self.assertEqual([item["name"] for item in snap["tools"]], list(names()))
         self.assertEqual(snap["tool_choices"], list(names()))
-        agent = self.fleet.get_agent("rivet-qa")
+        agent = self.fleet.get_agent("coder")
         with self.assertRaises(KeyError):
             self.fleet.execute_tool("not_a_tool", {}, agent)
 
@@ -479,7 +479,7 @@ class FleetTest(unittest.TestCase):
         )
         self.assertEqual(counted[0]["failed"], 1)
         self.assertEqual(counted[0]["last_error"], "blank page")
-        agent = self.fleet.get_agent("rivet-coder")
+        agent = self.fleet.get_agent("coder")
         breakdown = self.fleet.execute_tool("logs", {}, agent)
         self.assertIn("quote_page", json.dumps(breakdown["steps"]))
         self.assertFalse(breakdown["ok"])
@@ -578,7 +578,7 @@ class FleetTest(unittest.TestCase):
         self.assertIn("DELETE", reason)
         allowed, _ = validate_sql("SELECT id, op_status FROM work_items WHERE id = 2018")
         self.assertTrue(allowed)
-        agent = self.fleet.get_agent("rivet-coder")
+        agent = self.fleet.get_agent("coder")
         missing = self.fleet.execute_tool("execute_sql", {"sql": "SELECT 1"}, agent)
         self.assertFalse(missing["ok"])
         self.assertIn("SUPABASE_DB_URL", missing["output"])
@@ -634,8 +634,8 @@ class FleetTest(unittest.TestCase):
     def test_general_chat_creates_an_agent_and_the_product_agents_cannot(self):
         from fleet.loop import build_turn
         general = self.fleet.get_agent("general")
-        coder = self.fleet.get_agent("rivet-coder")
-        qa = self.fleet.get_agent("rivet-qa")
+        coder = self.fleet.get_agent("coder")
+        qa = self.fleet.get_agent("coder")
         self.assertEqual(general["skills"], ["agent-creator", "skill-creator"])
         self.assertEqual(general["tools"], ["agent_manager"])
         self.assertNotIn("agent_manager", coder["tools"])
@@ -720,10 +720,10 @@ class FleetTest(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         seed_jarvis(self.fleet, root / "apps" / "jarvis" / "app.json", root / "skills")
         app = self.fleet.get_app("jarvis")
-        self.assertEqual(app["coder_agent"], "jarvis-coder")
+        self.assertEqual(app["coder_agent"], "coder")
         self.assertEqual(self.fleet.get_agent("jarvis-reviewer")["tools"], ["logs", "slack"])
         self.assertEqual(self.fleet.get_agent("jarvis-reviewer")["model"], "claude-haiku-5-5")
-        self.assertEqual(self.fleet.get_agent("jarvis-coder")["model"], "claude-sonnet-5-5")
+        self.assertEqual(self.fleet.get_agent("coder")["model"], "claude-sonnet-5-5")
         self.assertIn("PYTHONPATH=jarvis-backend", app["suite_command"])
         self.assertIn("python3 -m pytest", app["suite_command"])
         self.fleet.put_secret("RENDER_SERVICE", "srv_rivet")
@@ -842,7 +842,7 @@ class FleetTest(unittest.TestCase):
         self.fleet.save_app(app)
         self.fleet.put_secret("ANTHROPIC_API_KEY", "test-key")
 
-        def run_agent(agent_id, message, scripted_calls=None):
+        def run_agent(agent_id, message, scripted_calls=None, app_id=None):
             prompts.append(message)
             if len(prompts) > 1:
                 current = self.fleet.get_app("rivet")
@@ -879,7 +879,7 @@ class FleetTest(unittest.TestCase):
         app["default_branch"] = "master"
         self.fleet.save_app(app)
         self.fleet.put_secret("ANTHROPIC_API_KEY", "test-key")
-        self.fleet.run_agent = lambda agent_id, message, scripted_calls=None: {"message": "Already covered on master."}
+        self.fleet.run_agent = lambda agent_id, message, scripted_calls=None, app_id=None: {"message": "Already covered on master."}
         issue = self.fleet.report_issue("rivet", "Jarvis missed", "review")
         result = self.fleet.run_coder(issue["id"])
         self.assertTrue(result.get("closed"), result)
@@ -968,7 +968,7 @@ class FleetTest(unittest.TestCase):
         app["default_branch"] = "master"
         self.fleet.save_app(app)
         self.fleet.put_secret("ANTHROPIC_API_KEY", "test-key")
-        self.fleet.run_agent = lambda agent_id, message, scripted_calls=None: {"message": "The refresh token has to be renewed."}
+        self.fleet.run_agent = lambda agent_id, message, scripted_calls=None, app_id=None: {"message": "The refresh token has to be renewed."}
         issue = self.fleet.report_issue("rivet", "Pre-flight failed", "Google OAuth", step="preflight_failed")
         result = self.fleet.run_coder(issue["id"])
         self.assertFalse(result["deployed"])
@@ -1349,35 +1349,31 @@ class RoleFolderTest(unittest.TestCase):
         folders = sorted(path.parent.name for path in (self.root / "apps").glob("*/app.json"))
         self.assertEqual(sorted(self.seeded), folders)
 
-    def test_coders_share_one_role_definition(self):
-        rivet = self.fleet.get_agent("rivet-coder")
-        jarvis = self.fleet.get_agent("jarvis-coder")
-        self.assertEqual(rivet["role"], "coder")
-        self.assertEqual(jarvis["role"], "coder")
-        self.assertEqual(rivet["instructions"].replace("Rivet", "{product}"), jarvis["instructions"].replace("Jarvis", "{product}"))
-        for key in ("model", "temperature", "max_tokens"):
-            self.assertEqual(rivet[key], jarvis[key])
+    def test_shared_coder_is_one_record(self):
+        coder = self.fleet.get_agent("coder")
+        self.assertEqual(coder["role"], "coder")
+        self.assertGreaterEqual(coder["max_tokens"], 8192)
 
-    def test_product_grants_stay_with_their_product(self):
-        self.assertIn("execute_sql", self.fleet.get_agent("rivet-coder")["tools"])
-        self.assertNotIn("execute_sql", self.fleet.get_agent("jarvis-coder")["tools"])
-        self.assertIn("slack", self.fleet.get_agent("jarvis-coder")["tools"])
-        self.assertNotIn("slack", self.fleet.get_agent("rivet-coder")["tools"])
+    def test_shared_coder_merges_product_grants(self):
+        coder = self.fleet.get_agent("coder")
+        self.assertIn("execute_sql", coder["tools"])
+        self.assertIn("slack", coder["tools"])
+        self.assertIn("database-read", coder["skills"])
+        self.assertIn("jarvis-behavior", coder["skills"])
+
+    def test_reviewer_stays_per_product(self):
         self.assertIn("jarvis-behavior", self.fleet.get_agent("jarvis-reviewer")["skills"])
 
     def test_app_points_at_its_role_agents(self):
-        self.assertEqual(self.fleet.get_app("rivet")["coder_agent"], "rivet-coder")
-        self.assertEqual(self.fleet.get_app("rivet")["qa_agent"], "rivet-qa")
+        self.assertEqual(self.fleet.get_app("rivet")["coder_agent"], "coder")
+        self.assertEqual(self.fleet.get_app("rivet")["qa_agent"], "coder")
+        self.assertEqual(self.fleet.get_app("jarvis")["coder_agent"], "coder")
         self.assertEqual(self.fleet.get_app("jarvis")["qa_agent"], "jarvis-reviewer")
 
     def test_shared_role_is_one_record(self):
         general = self.fleet.get_agent("general")
         self.assertEqual(general["role"], "general")
         self.assertNotIn("You are a helpful assistant. You are given a task", general["instructions"])
-
-    def test_agents_that_edit_code_have_room_to_write(self):
-        for agent_id in ("rivet-coder", "jarvis-coder"):
-            self.assertGreaterEqual(self.fleet.get_agent(agent_id)["max_tokens"], 8192)
 
     def test_every_skill_has_a_description(self):
         from fleet.skill_md import parse_skill_md

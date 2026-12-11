@@ -27,8 +27,8 @@ STATE_COOKIE = "jops_oauth_state"
 TOTP_PENDING_COOKIE = "jops_totp_pending"
 SESSION_SECONDS = 7 * 24 * 60 * 60
 TOTP_PENDING_SECONDS = 300  # 5 minutes to enter TOTP code
-# The operator account. JOPS_GOOGLE_ALLOWED_EMAILS replaces this list when set.
-DEFAULT_ALLOWED = ("jonathanlapinsky1@gmail.com",)
+# The operator account. Hardcoded — not overridable by env var.
+ALLOWED_EMAILS = frozenset({"jonathanlapinsky1@gmail.com"})
 GOOGLE_AUTH = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN = "https://oauth2.googleapis.com/token"
 GOOGLE_CERTS = "https://www.googleapis.com/oauth2/v3/certs"
@@ -46,11 +46,8 @@ def _env(name: str) -> str:
     return os.environ.get(name, "").strip().strip('"').strip("'")
 
 
-def allowed_emails() -> set[str]:
-    raw = _env("JOPS_GOOGLE_ALLOWED_EMAILS")
-    if raw:
-        return {part.strip().lower() for part in raw.split(",") if part.strip()}
-    return {email.lower() for email in DEFAULT_ALLOWED}
+def allowed_emails() -> frozenset[str]:
+    return ALLOWED_EMAILS
 
 
 def google_configured() -> bool:

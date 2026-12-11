@@ -55,6 +55,8 @@ def upsert_variable(fleet: Fleet, key: str, value: str) -> dict:
         raise ValueError(
             "Key must be UPPER_SNAKE_CASE: an uppercase letter, then uppercase letters, digits, and underscores."
         )
+    if key in _PROTECTED_SECRETS and fleet.get_secret(key):
+        raise ValueError(f"{key} is locked and cannot be changed through the console.")
     if not value.strip():
         raise ValueError("Value must not be empty.")
     conflict = key in os.environ
@@ -62,9 +64,14 @@ def upsert_variable(fleet: Fleet, key: str, value: str) -> dict:
     return {"key": key, "conflict_warning": conflict}
 
 
+_PROTECTED_SECRETS = frozenset({"JOPS_TOTP_SECRET", "JOPS_TOTP_ENROLLED"})
+
+
 def delete_variable(fleet: Fleet, key: str) -> None:
     if not KEY_RE.match(key):
         raise ValueError("Only a Settings variable can be deleted here.")
+    if key in _PROTECTED_SECRETS:
+        raise ValueError(f"{key} cannot be deleted through the console.")
     fleet.delete_secret(key)
 
 

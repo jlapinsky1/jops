@@ -180,11 +180,16 @@ def create_app(fleet: Fleet) -> FastAPI:
         if not email:
             return RedirectResponse("/login?error=expired", status_code=302)
         secret = fleet.get_secret("JOPS_TOTP_SECRET")
+        enrolled = fleet.get_secret("JOPS_TOTP_ENROLLED")
+        if not secret and enrolled:
+            # Secret was deleted but enrollment already happened — block re-enrollment
+            return RedirectResponse("/login?error=config", status_code=302)
         if not secret:
-            # Enrollment: generate secret, store it, show QR
+            # First-time enrollment: generate secret, store it, lock it
             from fleet.totp import generate_secret, provisioning_uri
             secret = generate_secret()
             fleet.put_secret("JOPS_TOTP_SECRET", secret)
+            fleet.put_secret("JOPS_TOTP_ENROLLED", "1")
             uri = provisioning_uri(secret, email)
             return HTMLResponse(totp_page(enrolling=True, qr_uri=uri))
         allowed_errors = {"invalid", "expired"}

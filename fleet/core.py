@@ -812,7 +812,8 @@ class Fleet:
         def scrub(text):
             return redact(text, secrets)
 
-        for _ in range(8):
+        max_rounds = 16
+        for _ in range(max_rounds):
             try:
                 data = self._anthropic(
                     system, tools, messages_for_model(working), api_key,
@@ -829,8 +830,8 @@ class Fleet:
                     _scrub_text(working[-1], scrub)
                 text = assistant_text(working[-1]) if working else ""
                 return {"messages": working, "message": text}
-        working = close_open_tools(working, "Stopped after 8 tool rounds.")
-        return {"messages": working, "message": "Stopped after 8 tool rounds.", "error": "Max iterations reached"}
+        working = close_open_tools(working, f"Stopped after {max_rounds} tool rounds.")
+        return {"messages": working, "message": f"Stopped after {max_rounds} tool rounds.", "error": "Max iterations reached"}
 
     def _anthropic(self, system: str, tools: list, messages: list, api_key: str, model: str = "claude-sonnet-5-5", max_tokens: int = 2048) -> dict:
         # Sonnet 4.5 retired on the Claude API on 2026-11-30. A request for it is a 404.

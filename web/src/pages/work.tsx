@@ -699,17 +699,21 @@ export function SessionsPage({ snap, scope, reload }: { snap: Snapshot; scope: s
   const [draftAgent, setDraftAgent] = useState(agents[0]?.id || '')
   const [text, setText] = useState('')
   const [pending, setPending] = useState(false)
+  const [pendingText, setPendingText] = useState('')
   const [error, setError] = useState('')
   const session = sessions.find(item => item.id === sessionId) || sessions[0]
   const agent = agents.find(item => item.id === (session?.agent_id || draftAgent))
   const messages = snap.messages.filter(message => session && message.scope === `chat:${session.id}`)
-  const thread = session?.display_messages?.length
+  const base: DisplayMessage[] = session?.display_messages?.length
     ? session.display_messages
     : messages.map(message => ({
         id: String(message.id),
         type: message.role === 'user' ? 'user' as const : 'assistant' as const,
         text: message.body,
       }))
+  const thread = pending && pendingText
+    ? [...base, { id: 'pending-user', type: 'user' as const, text: pendingText }, { id: 'pending-thinking', type: 'thinking' as const, text: 'Thinking…' }]
+    : base
   async function create() {
     if (!draftAgent) return
     setError('')
@@ -745,16 +749,20 @@ export function SessionsPage({ snap, scope, reload }: { snap: Snapshot; scope: s
   }
   async function send() {
     if (!session || !text.trim() || pending) return
+    const sent = text.trim()
     setPending(true)
+    setPendingText(sent)
+    setText('')
     setError('')
     try {
-      await sendChatMessage(session.id, text.trim())
-      setText('')
+      await sendChatMessage(session.id, sent)
       reload()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'The agent did not reply.')
+      setText(sent)
     } finally {
       setPending(false)
+      setPendingText('')
     }
   }
   return (

@@ -122,6 +122,14 @@ def _watches(app: dict, source: str) -> bool:
     return app.get("deploy_target") == "render" or bool(app.get("render_service") or app.get("render_service_secret"))
 
 
+def _app_has_tool(app: dict, tool_name: str) -> bool:
+    """True if any agent in this app is granted the named tool."""
+    for grants in (app.get("agents") or {}).values():
+        if tool_name in (grants.get("tools") or []):
+            return True
+    return False
+
+
 def _jobs(fleet) -> list[dict]:
     jobs = [
         {"name": "anthropic", "title": "Claude", "probe": "anthropic", "fleet": fleet},
@@ -129,6 +137,8 @@ def _jobs(fleet) -> list[dict]:
     ]
     with fleet._conn() as conn:
         apps = [json.loads(row["record"]) for row in conn.execute("SELECT record FROM apps")]
+    needs_jira = False
+    needs_ts = False
     for app in apps:
         app_id = app.get("id") or app.get("app_id")
         label = app.get("name") or app_id
@@ -139,6 +149,14 @@ def _jobs(fleet) -> list[dict]:
         jobs.append({"name": f"github:{app_id}", "title": f"{label} GitHub", "probe": "github", "app": app, "fleet": fleet})
         if app.get("slack_channel"):
             jobs.append({"name": f"slack:{app_id}", "title": f"{label} Slack", "probe": "slack", "app": app, "fleet": fleet})
+        if _app_has_tool(app, "jira_get_issue") or _app_has_tool(app, "jira_board"):
+            needs_jira = True
+        if _app_has_tool(app, "ts_get_ticket") or _app_has_tool(app, "ts_get_actions"):
+            needs_ts = True
+    if needs_jira:
+        jobs.append({"name": "jira", "title": "Jira", "probe": "jira", "fleet": fleet})
+    if needs_ts:
+        jobs.append({"name": "teamsupport", "title": "TeamSupport", "probe": "teamsupport", "fleet": fleet})
     return jobs
 
 
@@ -157,6 +175,10 @@ def _probe(job: dict) -> tuple[str, str]:
         return _anthropic(fleet)
     if kind == "supabase":
         return _supabase(fleet)
+    if kind == "jira":
+        return _jira(fleet)
+    if kind == "teamsupport":
+        return _teamsupport(fleet)
     app = job["app"]
     if kind == "netlify":
         return _netlify(fleet, app)
@@ -328,6 +350,49 @@ def _supabase(fleet) -> tuple[str, str]:
         text = _safe(str(exc)).replace(url, "[redacted]")
         return "rejected", f"The Rivet database refused the connection. {text}"
     return "ok", "The Rivet database accepted the connection."
+
+
+def _jira(fleet) -> tuple[str, str]:
+    server = fleet.get_secret("JIRA_SERVER_URL")
+    email = fleet.get_secret("JIRA_EMAIL")
+    token = fleet.get_secret("JIRA_API_TOKEN")
+    if not server:
+        return "missing", "JIRA_SERVER_URL is not stored. The reviewer cannot read Jira."
+    if not email or not token:
+        return "missing", "JIRA_EMAIL or JIRA_API_TOKEN is not stored. The reviewer cannot read Jira."
+    import base64
+    cred = base64.b64encode(f"{email}:{token}".encode()).decode()
+    status, _body = _request(
+        f"{server.rstrip('/')}/rest/api/3/myself",
+        {"Authorization": f"Basic {cred}", "Accept": "application/json"},
+    )
+    kind = classify_http(status)
+    if kind == "ok":
+        return kind, "Jira accepted the credentials."
+    if kind == "rejected":
+        return kind, f"Jira rejected the credentials (HTTP {status}). The reviewer cannot read boards."
+    return kind, f"Jira could not be reached (HTTP {status})."
+
+
+def _teamsupport(fleet) -> tuple[str, str]:
+    username = fleet.get_secret("TEAMSUPPORT_USERNAME")
+    password = fleet.get_secret("TEAMSUPPORT_PASSWORD")
+    if not username or not password:
+        return "missing", "TEAMSUPPORT_USERNAME or TEAMSUPPORT_PASSWORD is not stored. The reviewer cannot read tickets."
+    import base64
+    base = (fleet.get_secret("TEAMSUPPORT_URL") or "https://app.na5.teamsupport.com/api/json/tickets/").rstrip("/")
+    cred = base64.b64encode(f"{username}:{password}".encode()).decode()
+    # Probe with a minimal request — fetch a single ticket list page
+    status, _body = _request(
+        f"{base}?pageSize=1",
+        {"Authorization": f"Basic {cred}", "Accept": "application/json"},
+    )
+    kind = classify_http(status)
+    if kind == "ok":
+        return kind, "TeamSupport accepted the credentials."
+    if kind == "rejected":
+        return kind, f"TeamSupport rejected the credentials (HTTP {status}). The reviewer cannot read tickets."
+    return kind, f"TeamSupport could not be reached (HTTP {status})."
 
 
 def _request(url: str, headers: dict) -> tuple[int, str]:
